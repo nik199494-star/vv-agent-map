@@ -108,21 +108,20 @@ function vvUpdateGrid_(book, name, width) {
   return sh.getRange(1, 1, Math.max(4, sh.getLastRow()), width).getDisplayValues();
 }
 
-// Compare business columns across the three existing views, preserving their formulas/layouts.
-function vvUpdateCompare_(work, agentPoints, agentCities, bzPoints, bzCities, date) {
-  var normalizedWork = work.slice(0, 3).concat(work.slice(4)); // Working header is row 5.
-  var core = vvProjection_(normalizedWork, 'core');
-  var agent = vvProjection_(agentPoints, 'core');
-  var knowledge = vvProjection_(bzPoints, 'core');
-  var ac = vvProjection_(agentCities, 'cities'), bc = vvProjection_(bzCities, 'cities');
-  if (core.core !== agent.core || core.core !== knowledge.core || core.cities !== ac.cities || core.cities !== bc.cities) {
-    throw Error('Витрины ещё не совпали: ожидаем пересчёт точек и городов.');
+// Name the delayed view and keep the same checks for business columns and dates.
+function vvUpdateCheckView_(work, points, cities, label) {
+  var core = vvProjection_(work, 'core'), detail, totals;
+  try { detail = vvProjection_(points, 'core'); totals = vvProjection_(cities, 'cities'); }
+  catch (error) {
+    if (!/^(В витрине отсутствует дата|Ошибка формулы в витрине|Пустая витрина)/.test(error.message)) throw error;
+    throw Error('Витрины ещё не совпали: ' + label + '; ' + error.message);
   }
-  [agentPoints, agentCities, bzPoints, bzCities].forEach(function (grid) {
-    if (vvProjection_(grid, grid === agentCities || grid === bzCities ? 'cities' : 'core').date !== core.date) {
-      throw Error('Витрины ещё не совпали: дата не обновилась.');
-    }
-  });
+  if (core.core !== detail.core || core.cities !== totals.cities) {
+    throw Error('Витрины ещё не совпали: ' + label + '; ожидаем пересчёт точек и городов.');
+  }
+  if (detail.date !== core.date || totals.date !== core.date) {
+    throw Error('Витрины ещё не совпали: ' + label + '; дата не обновилась.');
+  }
   // Check all common published role conditions, not only totals.
   var columns = ['ID ТТ', 'Роль', 'Город', 'Адрес', 'Приоритет', 'Недобор', 'В работе', 'Покрытие воронкой',
     'Доход, ₽/день', 'Средний ₽/заказ', 'Пробег, км/день', 'Возраст', 'График HRM', 'Доп. условия'];
@@ -131,9 +130,16 @@ function vvUpdateCompare_(work, agentPoints, agentCities, bzPoints, bzCities, da
     return JSON.stringify(grid.slice(4).filter(function (r) { return ix.some(function (c) { return vvText_(r[c]); }); })
       .map(function (r) { return JSON.stringify(ix.map(function (c) { return vvText_(r[c]); })); }).sort());
   };
-  if (signature(normalizedWork) !== signature(agentPoints) || signature(normalizedWork) !== signature(bzPoints)) {
-    throw Error('Витрины ещё не совпали: условия ролей расходятся.');
+  if (signature(work) !== signature(points)) {
+    throw Error('Витрины ещё не совпали: ' + label + '; условия ролей расходятся.');
   }
+}
+
+// Compare business columns across the three existing views, preserving their formulas/layouts.
+function vvUpdateCompare_(work, agentPoints, agentCities, bzPoints, bzCities, date) {
+  var normalizedWork = work.slice(0, 3).concat(work.slice(4)); // Working header is row 5.
+  vvUpdateCheckView_(normalizedWork, bzPoints, bzCities, 'база знаний');
+  vvUpdateCheckView_(normalizedWork, agentPoints, agentCities, 'агентская таблица');
   var points = agentPoints.map(function (r) { return r.slice(); });
   var cities = agentCities.map(function (r) { return r.slice(); });
   var focus = vvColumns_(points[3], ['Супер фокус'])[0];
@@ -144,12 +150,38 @@ function vvUpdateCompare_(work, agentPoints, agentCities, bzPoints, bzCities, da
   return {points: points, cities: cities, projection: projection};
 }
 
+function vvUpdateRefreshImports_(book) {
+  // Rewriting the same IMPORTRANGE formula triggers its reload (Google Sheets help).
+  // Touch only existing import anchors: preserve formulas, formatting and column Q.
+  ['Потребность точки', 'Потребность города'].forEach(function (name) {
+    var sheet = book.getSheetByName(name);
+    if (!sheet) throw Error('Отсутствует витрина ' + name + '.');
+    ['A3', 'A5'].forEach(function (address) {
+      var cell = sheet.getRange(address), formula = cell.getFormula();
+      if (/\bIMPORTRANGE\s*\(/i.test(formula)) cell.setFormula(formula);
+    });
+  });
+  SpreadsheetApp.flush();
+}
+
 function vvUpdateViews_(book, state) {
   var agent = SpreadsheetApp.openById(vvUpdateBookId_('VV_AGENT_BOOK_ID')),
     knowledge = SpreadsheetApp.openById(vvUpdateBookId_('VV_KNOWLEDGE_BOOK_ID'));
-  return vvUpdateCompare_(vvUpdateGrid_(book, 'Потребность точки v2', 17),
+  var work = vvUpdateGrid_(book, 'Потребность точки v2', 17);
+  if (state.refreshImports && !state.knowledgeImportsRefreshed) {
+    vvUpdateRefreshImports_(knowledge); state.knowledgeImportsRefreshed = true; vvUpdateSave_(state);
+  }
+  var bzPoints = vvUpdateGrid_(knowledge, 'Потребность точки', 16),
+    bzCities = vvUpdateGrid_(knowledge, 'Потребность города', 13);
+  // The agent imports from the knowledge book. Refresh this second hop only
+  // after its source is current, and never churn formulas on every timer tick.
+  vvUpdateCheckView_(work.slice(0, 3).concat(work.slice(4)), bzPoints, bzCities, 'база знаний');
+  if (state.refreshImports && !state.agentImportsRefreshed) {
+    vvUpdateRefreshImports_(agent); state.agentImportsRefreshed = true; vvUpdateSave_(state);
+  }
+  return vvUpdateCompare_(work,
     vvUpdateGrid_(agent, 'Потребность точки', 16), vvUpdateGrid_(agent, 'Потребность города', 13),
-    vvUpdateGrid_(knowledge, 'Потребность точки', 16), vvUpdateGrid_(knowledge, 'Потребность города', 13), state.sourceDate);
+    bzPoints, bzCities, state.sourceDate);
 }
 
 function vvUpdateFreeze_(state, views) {
@@ -261,7 +293,7 @@ function vvUpdateLocked_(start) {
     var log = book.getSheetByName('Снимки'), sourceSnapshotId = String(log.getRange(log.getLastRow(), 1).getValue());
     state = {marker: Utilities.getUuid(), id: Utilities.getUuid(), sourceSnapshotId: sourceSnapshotId,
       sourceDate: sourceDate, rawDigest: rawDigest, acceptedAt: now.toISOString(), requestedAt: now.toISOString(),
-      stage: 'Сверка витрин', message: 'Снимок принят. Проверяем базу знаний и агентскую таблицу.', done: false};
+      stage: 'Сверка витрин', message: 'Снимок принят. Проверяем базу знаний и агентскую таблицу.', refreshImports: true, done: false};
     vvUpdateSave_(state); vvUpdateStatus_(book, state); vvUpdateSchedule_();
     return vvUpdateAdvance_(book, state);
   } catch (error) {
@@ -269,6 +301,11 @@ function vvUpdateLocked_(start) {
     var message = /^GitHub |^Связь с GitHub|^Техническая |^Витрины |^Контроль:|^HRM FULL |^Снимок HRM|^Неверный |^Дубль ID|^В HRM FULL|^Опубликованная карта|^Обновление превысило|^Получен неполный|^Найдено несколько/.test(error.message) ? error.message : 'Обновление остановлено. Техническому владельцу нужно проверить выполнение скрипта.';
     if (book) {
       state = state || {done: true}; state.stage = 'Требуется проверка'; state.message = message;
+      state.lastError = message; state.prepareErrors = (state.prepareErrors || 0) + 1;
+      // A broken preparation must not repeat for six hours and lose its cause.
+      // An uncertain POST is different: keep reconciling its UUID without resending.
+      if (!state.dispatchAttempted && state.prepareErrors >= 3) { state.done = true; vvUpdateStopSchedule_(); }
+      console.error(JSON.stringify({event: 'vv_update_error', marker: state.marker || '', phase: state.phase || '', message: message}));
       state.announcement = ''; vvUpdateSave_(state); vvUpdateStatus_(book, state);
     }
     // Keep an ambiguous dispatch pending; scheduled reads may recover it, never resend it.
@@ -277,8 +314,14 @@ function vvUpdateLocked_(start) {
 }
 
 function vvUpdateAdvance_(book, state) {
+  if (!state.dispatchAttempted && Date.now() - Date.parse(state.requestedAt) > 15 * 60000) {
+    state.done = true; state.stage = 'Витрины не обновились';
+    state.message = 'Подготовка публикации не завершилась за 15 минут. ' + (state.lastError || 'Проверьте пересчёт базы знаний и агентской таблицы.');
+    vvUpdateStopSchedule_(); vvUpdateSave_(state); return vvUpdateStatus_(book, state);
+  }
   if (Date.now() - Date.parse(state.requestedAt) > 6 * 3600000) {
     state.done = true; state.message = 'Обновление превысило 6 часов. Карта не подтверждена. Запустите новое обновление.';
+    if (state.lastError) state.message += ' Последняя причина: ' + state.lastError;
     state.stage = 'Не завершено'; vvUpdateStopSchedule_(); vvUpdateSave_(state); return vvUpdateStatus_(book, state);
   }
   if (!state.dispatchAttempted) {
@@ -290,11 +333,16 @@ function vvUpdateAdvance_(book, state) {
     try { views = vvUpdateViews_(book, state); }
     catch (error) {
       if (String(error.message).indexOf('Витрины ещё не совпали') !== 0) throw error;
-      state.stage = 'Сверка витрин'; state.message = error.message; vvUpdateSave_(state); return vvUpdateStatus_(book, state);
+      state.stage = 'Сверка витрин'; state.message = error.message; state.lastError = error.message;
+      console.warn(JSON.stringify({event: 'vv_views_wait', marker: state.marker, message: error.message}));
+      vvUpdateSave_(state); return vvUpdateStatus_(book, state);
     }
+    state.phase = 'Сохранение пакета'; vvUpdateSave_(state);
     vvUpdateFreeze_(state, views);
+    state.phase = 'Поиск запуска'; vvUpdateSave_(state);
     var found = vvUpdateFindRun_(state);
     state.runId = found; state.dispatchAttempted = true; state.stage = 'Обновление карты';
+    state.phase = 'Отправка запроса'; state.prepareErrors = 0;
     state.message = 'Таблицы сверены. Идёт резервирование, публикация и проверка карты.';
     vvUpdateSave_(state); vvUpdateStatus_(book, state); // Persist BEFORE the non-idempotent POST.
     if (!found) {
