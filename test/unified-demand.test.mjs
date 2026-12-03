@@ -195,6 +195,105 @@ test('manual status check reconciles a retried failed run without creating a new
   assert.equal(schedules, 1); assert.equal(advances, 1);
 });
 
+test('refresh chained imports once, in source order, preserving formulas and unrelated cells', async () => {
+  const c = await appsScript(), f = await productionFixture(), writes = [], reads = [];
+  const work = [...f.input.points.slice(0, 3), [], ...f.input.points.slice(3)];
+  let knowledgeReady = false;
+  const books = Object.fromEntries(['knowledge', 'agent'].map(id => [id, {
+    id, getSheetByName(name) {
+      assert.ok(['Потребность точки', 'Потребность города'].includes(name));
+      return {getRange(address) {
+        assert.ok(['A3', 'A5'].includes(address));
+        const formula = '=LET(x;IMPORTRANGE("source";"data");x)';
+        return {getFormula: () => formula, setFormula(value) {
+          assert.equal(value, formula); writes.push([id, name, address]);
+        }};
+      }};
+    }
+  }]));
+  c.SpreadsheetApp = {openById: id => books[id], flush() {}};
+  c.vvUpdateBookId_ = name => name === 'VV_AGENT_BOOK_ID' ? 'agent' : 'knowledge';
+  c.vvUpdateSave_ = () => {};
+  c.vvUpdateGrid_ = (book, name) => {
+    reads.push(book.id);
+    if (book.id === 'work') return work;
+    const rows = (name === 'Потребность точки' ? f.input.points : f.input.cities).map(row => row.slice());
+    if (book.id === 'knowledge' && !knowledgeReady) rows[2] = ['Данные на 19.11.2026'];
+    return rows;
+  };
+  const state = {refreshImports: true, sourceDate: f.passport.sourceDate};
+  assert.throws(() => c.vvUpdateViews_({id: 'work'}, state), /база знаний.*дата/);
+  assert.equal(state.knowledgeImportsRefreshed, true);
+  assert.equal(state.agentImportsRefreshed, undefined);
+  assert.equal(writes.length, 4);
+  assert.ok(writes.every(([id]) => id === 'knowledge'));
+  assert.ok(!reads.includes('agent'));
+  knowledgeReady = true;
+  const views = c.vvUpdateViews_({id: 'work'}, state);
+  assert.equal(views.projection.deficit, 10);
+  assert.equal(state.agentImportsRefreshed, true);
+  assert.equal(writes.length, 8);
+  assert.ok(writes.slice(4).every(([id]) => id === 'agent'));
+  c.vvUpdateViews_({id: 'work'}, state);
+  assert.equal(writes.length, 8); // Timer/status reads never keep resetting imports.
+});
+
+test('refresh skips static cells and unrelated formulas instead of replacing their content', async () => {
+  const c = await appsScript();
+  let writes = 0;
+  c.SpreadsheetApp = {flush() {}};
+  const book = {getSheetByName: () => ({getRange: address => ({
+    getFormula: () => address === 'A3' ? '=TODAY()' : '',
+    setFormula() { writes++; }
+  })})};
+  c.vvUpdateRefreshImports_(book);
+  assert.equal(writes, 0);
+});
+
+test('a stale view stops before dispatch after 15 minutes and retains its exact last reason', async () => {
+  const c = await appsScript();
+  const state = {requestedAt: new Date(Date.now() - 16 * 60000).toISOString(),
+    lastError: 'Витрины ещё не совпали: база знаний; дата не обновилась.'};
+  let stopped = 0, posts = 0;
+  c.vvUpdateStopSchedule_ = () => { stopped++; };
+  c.vvUpdateSave_ = () => {};
+  c.vvUpdateStatus_ = (_, current) => current;
+  c.vvUpdateApi_ = () => { posts++; };
+  c.vvUpdateAdvance_({}, state);
+  assert.equal(state.done, true);
+  assert.match(state.message, /15 минут.*база знаний; дата не обновилась/);
+  assert.equal(stopped, 1);
+  assert.equal(posts, 0);
+});
+
+test('preparation failures stop after three attempts; ambiguous dispatched requests remain pending', async () => {
+  for (const dispatched of [false, true]) {
+    const c = await appsScript();
+    const state = {done: false, dispatchAttempted: dispatched, marker: 'request', phase: 'Сохранение пакета'};
+    let stopped = 0;
+    c.LockService = {getScriptLock: () => ({tryLock: () => true, releaseLock() {}})};
+    c.vvUpdateBook_ = () => ({});
+    c.vvUpdateReadState_ = () => state;
+    c.vvUpdateAdvance_ = () => { throw Error('Связь с GitHub прервалась.'); };
+    c.vvUpdateSave_ = () => {};
+    c.vvUpdateStatus_ = (_, current) => current;
+    c.vvUpdateStopSchedule_ = () => { stopped++; };
+    for (let n = 0; n < 3; n++) c.vvUpdateLocked_(false);
+    assert.equal(state.prepareErrors, 3);
+    assert.equal(state.lastError, 'Связь с GitHub прервалась.');
+    assert.equal(state.done, !dispatched);
+    assert.equal(stopped, dispatched ? 0 : 1);
+  }
+});
+
+test('an import loading error identifies the delayed book and remains a view wait', async () => {
+  const c = await appsScript(), f = await productionFixture();
+  const work = [...f.input.points.slice(0, 3), [], ...f.input.points.slice(3)];
+  const loading = f.input.points.map(row => row.slice()); loading[2] = ['#N/A'];
+  assert.throws(() => c.vvUpdateCompare_(work, f.input.points, f.input.cities,
+    loading, f.input.cities, f.passport.sourceDate), /^Error: Витрины ещё не совпали: база знаний;/);
+});
+
 test('a complete cloud update verifies the new public bytes, while a repeated run makes no second commit', async t => {
   const f = await productionFixture();
   const parent = await mkdtemp(join(tmpdir(), 'vv-cloud-update-'));
