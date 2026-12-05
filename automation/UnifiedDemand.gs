@@ -218,6 +218,25 @@ function vvUpdateFreeze_(state, views) {
   state.digest = passport.digest; state.metrics = passport.metrics;
 }
 
+function vvUpdateFetchError_(cause, posting) {
+  // Classify locally: UrlFetch exceptions can contain URLs, headers or credentials.
+  var detail = String(cause && cause.message || ''), code = 'NETWORK';
+  var hint = 'Google не получил ответ от GitHub. Повторите проверку позже.';
+  if (/script\.external_request|required permissions|you do not have permission to call|authorization is required|invalid scope|oauth scope|необходима авторизация|недостаточно разрешений/i.test(detail)) {
+    code = 'OAUTH'; hint = 'Разрешите Google подключение к внешнему сервису для своей учётной записи и повторите обновление.';
+  } else if (/not permitted by your admin|not allowed by your admin|allowlist|whitelist|запрещ[её]н[оа]? администратором/i.test(detail)) {
+    code = 'POLICY'; hint = 'Администратору Google Workspace нужно проверить доступ к api.github.com.';
+  } else if (/quota|invoked too many times|превышен[ао]? квот/i.test(detail)) {
+    code = 'QUOTA'; hint = 'Google ограничил внешние запросы. Повторите обновление после восстановления квоты.';
+  } else if (/invalid argument|invalid url|malformed url|invalid.*header|illegal.*header/i.test(detail)) {
+    code = 'ARGUMENT'; hint = 'Техническому владельцу нужно проверить параметры запроса GitHub.';
+  }
+  var error = Error('[VV_FETCH_' + code + '] ' + hint + (posting ?
+    ' Результат отправки уточняется по UUID; повторная отправка не выполняется.' : ' Новый запрос публикации не отправлялся.'));
+  error.fetchCode = code;
+  return error;
+}
+
 function vvUpdateApi_(path, body) {
   var token = (PropertiesService.getScriptProperties().getProperty(VV_UPDATE.token) || '').trim();
   if (!/^github_pat_[A-Za-z0-9_-]+$/.test(token)) throw Error('Техническая настройка не завершена: отсутствует токен запуска обновления.');
@@ -227,7 +246,7 @@ function vvUpdateApi_(path, body) {
   if (body) { options.contentType = 'application/json'; options.payload = JSON.stringify(body); }
   var response;
   try { response = UrlFetchApp.fetch(VV_UPDATE.api + path, options); }
-  catch (_) { throw Error('Связь с GitHub прервалась. Статус отправки проверяется без повторного запуска.'); }
+  catch (cause) { throw vvUpdateFetchError_(cause, Boolean(body)); }
   var status = response.getResponseCode();
   if (status === 204) return {};
   if (status < 200 || status >= 300) { var error = Error('GitHub вернул HTTP ' + status + '. Техническому владельцу нужно проверить настройку.'); error.httpStatus = status; throw error; }
@@ -259,8 +278,17 @@ function vvUpdateStopSchedule_() {
     .forEach(function (t) { ScriptApp.deleteTrigger(t); });
 }
 
-function vvUpdateDemand() { return vvUpdateLocked_(true); }
-function vvCheckDemandUpdate() { return vvUpdateLocked_(false); }
+function vvUpdateAuthorize_() {
+  // Run outside the error handler: let Google show consent to the actual operator.
+  ScriptApp.requireScopes(ScriptApp.AuthMode.FULL, [
+    'https://www.googleapis.com/auth/spreadsheets',
+    'https://www.googleapis.com/auth/script.external_request',
+    'https://www.googleapis.com/auth/script.scriptapp'
+  ]);
+}
+
+function vvUpdateDemand() { vvUpdateAuthorize_(); return vvUpdateLocked_(true); }
+function vvCheckDemandUpdate() { vvUpdateAuthorize_(); return vvUpdateLocked_(false); }
 function vvContinueDemandUpdate() { return vvUpdateLocked_(false); }
 
 function vvUpdateLocked_(start) {
@@ -279,16 +307,20 @@ function vvUpdateLocked_(start) {
       vvUpdateStopSchedule_();
       return vvUpdateStatus_(book, state || {stage: 'Готово', message: 'Обновление ещё не запускалось.'});
     }
+    // A new preflight must not inherit the previous release's UUID, success or POST flag.
+    var previous = state;
+    state = {done: true, phase: 'Проверка связи с GitHub'};
     vvUpdateApi_(VV_UPDATE.workflow); // Check configuration before changing the book.
+    state.phase = 'Принятие HRM';
     var rawDigest = vvUpdateFull_(book);
     // Only a script lock is held: refreshDemand has its own document lock.
     SpreadsheetApp.setActiveSpreadsheet(book);
     refreshDemand(); SpreadsheetApp.flush(); vvUpdateControl_(book);
     if (vvUpdateFull_(book) !== rawDigest) throw Error('HRM FULL изменился во время принятия. Повторите обновление после завершения вставки.');
     var now = new Date(), sourceDate = Utilities.formatDate(now, 'Europe/Moscow', 'dd.MM.yyyy');
-    if (state && state.success && state.rawDigest === rawDigest && state.sourceDate === sourceDate) {
-      var current = vvUpdateViews_(book, state);
-      if (vvUpdateHash_(current.projection.signature) === state.digest) return vvUpdateStatus_(book, state);
+    if (previous && previous.success && previous.rawDigest === rawDigest && previous.sourceDate === sourceDate) {
+      var current = vvUpdateViews_(book, previous);
+      if (vvUpdateHash_(current.projection.signature) === previous.digest) return vvUpdateStatus_(book, previous);
     }
     var log = book.getSheetByName('Снимки'), sourceSnapshotId = String(log.getRange(log.getLastRow(), 1).getValue());
     state = {marker: Utilities.getUuid(), id: Utilities.getUuid(), sourceSnapshotId: sourceSnapshotId,
@@ -298,13 +330,13 @@ function vvUpdateLocked_(start) {
     return vvUpdateAdvance_(book, state);
   } catch (error) {
     // Never expose raw network exceptions or credentials in a cell.
-    var message = /^GitHub |^Связь с GitHub|^Техническая |^Витрины |^Контроль:|^HRM FULL |^Снимок HRM|^Неверный |^Дубль ID|^В HRM FULL|^Опубликованная карта|^Обновление превысило|^Получен неполный|^Найдено несколько/.test(error.message) ? error.message : 'Обновление остановлено. Техническому владельцу нужно проверить выполнение скрипта.';
+    var message = /^\[VV_FETCH_(?:NETWORK|OAUTH|POLICY|QUOTA|ARGUMENT)\] |^GitHub |^Связь с GitHub|^Техническая |^Витрины |^Контроль:|^HRM FULL |^Снимок HRM|^Неверный |^Дубль ID|^В HRM FULL|^Опубликованная карта|^Обновление превысило|^Получен неполный|^Найдено несколько/.test(error.message) ? error.message : 'Обновление остановлено. Техническому владельцу нужно проверить выполнение скрипта.';
     if (book) {
-      state = state || {done: true}; state.stage = 'Требуется проверка'; state.message = message;
+      state = state || {done: true}; state.stage = state.done && !state.marker ? 'Не запущено' : 'Требуется проверка'; state.message = message;
       state.lastError = message; state.prepareErrors = (state.prepareErrors || 0) + 1;
       // A broken preparation must not repeat for six hours and lose its cause.
       // An uncertain POST is different: keep reconciling its UUID without resending.
-      if (!state.dispatchAttempted && state.prepareErrors >= 3) { state.done = true; vvUpdateStopSchedule_(); }
+      if (state.done || (!state.dispatchAttempted && state.prepareErrors >= 3)) { state.done = true; vvUpdateStopSchedule_(); }
       console.error(JSON.stringify({event: 'vv_update_error', marker: state.marker || '', phase: state.phase || '', message: message}));
       state.announcement = ''; vvUpdateSave_(state); vvUpdateStatus_(book, state);
     }

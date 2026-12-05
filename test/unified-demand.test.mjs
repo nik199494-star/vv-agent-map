@@ -117,6 +117,88 @@ async function appsScript() {
   return ctx;
 }
 
+test('menu consent is required before locking or modifying any shared update state', async () => {
+  for (const command of ['vvUpdateDemand', 'vvCheckDemandUpdate']) {
+    const c = await appsScript();
+    c.ScriptApp = {AuthMode: {FULL: 'full'}, requireScopes(mode, scopes) {
+      assert.equal(mode, 'full');
+      assert.ok(scopes.includes('https://www.googleapis.com/auth/script.external_request'));
+      assert.ok(scopes.includes('https://www.googleapis.com/auth/script.scriptapp'));
+      throw Error('Google consent prompt');
+    }};
+    c.vvUpdateLocked_ = () => assert.fail('Consent must precede shared state access');
+    assert.throws(() => c[command](), /Google consent prompt/);
+  }
+});
+
+test('failed new preflight never inherits a completed request or corrupts its success', async () => {
+  for (const success of [true, false]) {
+    const c = await appsScript();
+    const previous = {marker: 'old-request', id: 'old-snapshot', runId: 123, done: true,
+      dispatchAttempted: true, success, announcement: 'Previous release', phase: 'Отправка запроса'};
+    const before = JSON.stringify(previous);
+    let stored = previous, refreshes = 0, calls = 0;
+    c.LockService = {getScriptLock: () => ({tryLock: () => true, releaseLock() {}})};
+    c.vvUpdateBook_ = () => ({}); c.vvUpdateReadState_ = () => stored;
+    c.vvUpdateSave_ = value => { stored = value; };
+    c.vvUpdateStatus_ = (_, value) => value;
+    c.vvUpdateStopSchedule_ = () => {};
+    c.refreshDemand = () => { refreshes++; };
+    c.vvUpdateApi_ = (path, body) => {
+      assert.equal(path, c.VV_UPDATE.workflow); assert.equal(body, undefined); calls++;
+      throw c.vvUpdateFetchError_(Error('Required permissions: script.external_request'), false);
+    };
+    for (let n = 0; n < 2; n++) {
+      const failed = c.vvUpdateLocked_(true);
+      assert.equal(failed.done, true); assert.equal(failed.stage, 'Не запущено');
+      assert.equal(failed.marker, undefined); assert.equal(failed.runId, undefined);
+      assert.equal(failed.success, undefined); assert.equal(failed.dispatchAttempted, undefined);
+      assert.match(failed.message, /VV_FETCH_OAUTH.*не отправлялся/);
+    }
+    assert.equal(JSON.stringify(previous), before);
+    assert.equal(refreshes, 0); assert.equal(calls, 2);
+  }
+});
+
+test('a later successful preflight accepts fresh HRM and creates a new UUID', async () => {
+  const c = await appsScript();
+  let stored = {done: true, stage: 'Не запущено'}, refreshed = 0;
+  c.LockService = {getScriptLock: () => ({tryLock: () => true, releaseLock() {}})};
+  const book = {getSheetByName: name => {
+    assert.equal(name, 'Снимки'); return {getLastRow: () => 10, getRange: () => ({getValue: () => 'fresh-source'})};
+  }};
+  c.vvUpdateBook_ = () => book; c.vvUpdateReadState_ = () => stored;
+  c.vvUpdateSave_ = value => { stored = value; };
+  c.vvUpdateApi_ = () => ({}); c.vvUpdateFull_ = () => 'fresh-digest';
+  c.SpreadsheetApp = {setActiveSpreadsheet() {}, flush() {}};
+  c.refreshDemand = () => { refreshed++; }; c.vvUpdateControl_ = () => {};
+  const uuids = ['new-request', 'new-snapshot'];
+  c.Utilities = {formatDate: () => '05.12.2026', getUuid: () => uuids.shift()};
+  c.vvUpdateStatus_ = (_, value) => value; c.vvUpdateSchedule_ = () => {};
+  c.vvUpdateAdvance_ = (_, value) => value;
+  const result = c.vvUpdateLocked_(true);
+  assert.equal(refreshed, 1); assert.equal(result.marker, 'new-request');
+  assert.equal(result.sourceSnapshotId, 'fresh-source'); assert.equal(result.rawDigest, 'fresh-digest');
+  assert.equal(result.done, false); assert.equal(result.dispatchAttempted, undefined);
+});
+
+test('network diagnostics classify permission and quota failures without exposing exception content', async () => {
+  const c = await appsScript();
+  for (const [cause, code] of [
+    ['You do not have permission to call UrlFetchApp.fetch', 'OAUTH'],
+    ['URL not allowed by your admin', 'POLICY'],
+    ['Service invoked too many times: urlfetch', 'QUOTA'],
+    ['Invalid argument: header', 'ARGUMENT'],
+    ['Socket timeout', 'NETWORK']
+  ]) {
+    const error = c.vvUpdateFetchError_(Error(cause + ' Bearer private-token https://private.invalid'), false);
+    assert.equal(error.fetchCode, code);
+    assert.ok(!error.message.includes('private-token')); assert.ok(!error.message.includes('private.invalid'));
+    assert.match(error.message, /не отправлялся/);
+  }
+  assert.match(c.vvUpdateFetchError_(Error('timeout'), true).message, /UUID.*повторная отправка не выполняется/);
+});
+
 test('the sheet checks changed role conditions, not just totals; a dash focus is normalized', async () => {
   const c = await appsScript(), f = await productionFixture();
   const points = f.input.points.map(r => r.slice());
