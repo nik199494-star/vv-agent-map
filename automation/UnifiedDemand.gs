@@ -164,10 +164,24 @@ function vvUpdateRefreshImports_(book) {
   SpreadsheetApp.flush();
 }
 
+function vvUpdateAddresses_(work) {
+  var ix = vvColumns_(work[4], ['ID ТТ', 'Адрес', 'Недобор']), missing = new Set();
+  work.slice(5).forEach(function (row) {
+    if (vvNumber_(row[ix[2]]) > 0 && !/[а-яa-z0-9]/iu.test(vvText_(row[ix[1]]))) {
+      var id = vvId_(row[ix[0]]);
+      if (id) missing.add(id);
+    }
+  });
+  if (missing.size) throw Error('Адреса ТТ не заполнены: ' + Array.from(missing).slice(0, 20)
+    .map(function (id) { return '№' + id; }).join(', ') + (missing.size > 20 ? ' и ещё ' + (missing.size - 20) : '') +
+    '. Передайте номера ответственному за справочник. Карта не опубликована.');
+}
+
 function vvUpdateViews_(book, state) {
+  var work = vvUpdateGrid_(book, 'Потребность точки v2', 17);
+  vvUpdateAddresses_(work);
   var agent = SpreadsheetApp.openById(vvUpdateBookId_('VV_AGENT_BOOK_ID')),
     knowledge = SpreadsheetApp.openById(vvUpdateBookId_('VV_KNOWLEDGE_BOOK_ID'));
-  var work = vvUpdateGrid_(book, 'Потребность точки v2', 17);
   if (state.refreshImports && !state.knowledgeImportsRefreshed) {
     vvUpdateRefreshImports_(knowledge); state.knowledgeImportsRefreshed = true; vvUpdateSave_(state);
   }
@@ -330,7 +344,7 @@ function vvUpdateLocked_(start) {
     return vvUpdateAdvance_(book, state);
   } catch (error) {
     // Never expose raw network exceptions or credentials in a cell.
-    var message = /^\[VV_FETCH_(?:NETWORK|OAUTH|POLICY|QUOTA|ARGUMENT)\] |^GitHub |^Связь с GitHub|^Техническая |^Витрины |^Контроль:|^HRM FULL |^Снимок HRM|^Неверный |^Дубль ID|^В HRM FULL|^Опубликованная карта|^Обновление превысило|^Получен неполный|^Найдено несколько/.test(error.message) ? error.message : 'Обновление остановлено. Техническому владельцу нужно проверить выполнение скрипта.';
+    var message = /^Адреса ТТ не заполнены:|^\[VV_FETCH_(?:NETWORK|OAUTH|POLICY|QUOTA|ARGUMENT)\] |^GitHub |^Связь с GitHub|^Техническая |^Витрины |^Контроль:|^HRM FULL |^Снимок HRM|^Неверный |^Дубль ID|^В HRM FULL|^Опубликованная карта|^Обновление превысило|^Получен неполный|^Найдено несколько/.test(error.message) ? error.message : 'Обновление остановлено. Техническому владельцу нужно проверить выполнение скрипта.';
     if (book) {
       state = state || {done: true}; state.stage = state.done && !state.marker ? 'Не запущено' : 'Требуется проверка'; state.message = message;
       state.lastError = message; state.prepareErrors = (state.prepareErrors || 0) + 1;
@@ -362,6 +376,7 @@ function vvUpdateAdvance_(book, state) {
       state.stage = 'Нужен новый снимок'; vvUpdateStopSchedule_(); vvUpdateSave_(state); return vvUpdateStatus_(book, state);
     }
     var views;
+    state.phase = 'Сверка адресов и витрин';
     try { views = vvUpdateViews_(book, state); }
     catch (error) {
       if (String(error.message).indexOf('Витрины ещё не совпали') !== 0) throw error;
