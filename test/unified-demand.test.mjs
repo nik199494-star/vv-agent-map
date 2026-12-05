@@ -199,6 +199,36 @@ test('network diagnostics classify permission and quota failures without exposin
   assert.match(c.vvUpdateFetchError_(Error('timeout'), true).message, /UUID.*повторная отправка не выполняется/);
 });
 
+test('missing addresses name every affected TT once before reading or refreshing external views', async () => {
+  const c = await appsScript();
+  const work = [[], [], [], [], ['ID ТТ', 'Адрес', 'Недобор'],
+    ['2054', '—', '3'], ['2054', '', '3'], ['8300', '', '3'], ['9915', '', '0']];
+  c.vvUpdateGrid_ = () => work;
+  c.SpreadsheetApp = {openById() { assert.fail('Reject missing addresses before touching imports'); }};
+  assert.throws(() => c.vvUpdateViews_({}, {}), error => {
+    assert.match(error.message, /Адреса ТТ не заполнены: №2054, №8300\./);
+    assert.ok(!error.message.includes('9915')); return true;
+  });
+  for (const row of work.slice(5, 8)) row[1] = 'Подтверждённая улица, д. 1';
+  assert.doesNotThrow(() => c.vvUpdateAddresses_(work));
+});
+
+test('the result preserves actionable address errors instead of hiding them as a technical stop', async () => {
+  const c = await appsScript();
+  const state = {done: false, requestedAt: new Date().toISOString(), rawDigest: 'fresh'};
+  c.LockService = {getScriptLock: () => ({tryLock: () => true, releaseLock() {}})};
+  c.vvUpdateBook_ = () => ({}); c.vvUpdateReadState_ = () => state;
+  c.vvUpdateFull_ = () => 'fresh'; c.vvUpdateSave_ = () => {};
+  c.vvUpdateStatus_ = (_, current) => current;
+  c.vvUpdateViews_ = () => { throw Error('Адреса ТТ не заполнены: №2054, №8300. Карта не опубликована.'); };
+  c.vvUpdateApi_ = () => assert.fail('No dispatch');
+  c.vvUpdateStopSchedule_ = () => {};
+  const result = c.vvUpdateLocked_(false);
+  assert.match(result.message, /№2054, №8300/);
+  assert.equal(result.phase, 'Сверка адресов и витрин');
+  assert.equal(result.dispatchAttempted, undefined);
+});
+
 test('the sheet checks changed role conditions, not just totals; a dash focus is normalized', async () => {
   const c = await appsScript(), f = await productionFixture();
   const points = f.input.points.map(r => r.slice());
