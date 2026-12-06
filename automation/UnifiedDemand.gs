@@ -4,6 +4,9 @@ var VV_UPDATE = {
   api: 'https://api.github.com/repos/nik199494-star/vv-agent-map/',
   workflow: 'actions/workflows/update-demand.yml',
   state: 'VV_UNIFIED_UPDATE_STATE',
+  queue: 'VV_UNIFIED_UPDATE_QUEUE',
+  worker: 'VV_UNIFIED_UPDATE_WORKER',
+  heartbeat: 'VV_UNIFIED_UPDATE_HEARTBEAT',
   token: 'VV_PREVIEW_DISPATCH_TOKEN'
 };
 
@@ -18,6 +21,7 @@ function vvUnifiedOnOpen() {
 }
 
 function vvInstallUnifiedUpdate() {
+  vvUpdateAuthorize_();
   var book = vvUpdateBook_();
   vvUpdateBookId_('VV_KNOWLEDGE_BOOK_ID'); vvUpdateBookId_('VV_AGENT_BOOK_ID');
   if (typeof refreshDemand !== 'function' || typeof vvProjection_ !== 'function') throw Error('Нет действующей нормализации или Projection.gs.');
@@ -27,6 +31,7 @@ function vvInstallUnifiedUpdate() {
     ScriptApp.getProjectTriggers().filter(function (trigger) { return trigger.getHandlerFunction() === handler; })
       .forEach(function (trigger) { ScriptApp.deleteTrigger(trigger); });
   });
+  vvInstallDemandWorker();
   vvUpdateStatus_(book, {message: 'Готово к обновлению. Вставьте свежую FULL-выгрузку в HRM FULL и выберите «Обновить потребность».', stage: 'Готово'});
   vvUnifiedOnOpen();
 }
@@ -183,6 +188,7 @@ function vvUpdateViews_(book, state) {
   var agent = SpreadsheetApp.openById(vvUpdateBookId_('VV_AGENT_BOOK_ID')),
     knowledge = SpreadsheetApp.openById(vvUpdateBookId_('VV_KNOWLEDGE_BOOK_ID'));
   if (state.refreshImports && !state.knowledgeImportsRefreshed) {
+    state.phase = 'Обновление импорта базы знаний';
     vvUpdateRefreshImports_(knowledge); state.knowledgeImportsRefreshed = true; vvUpdateSave_(state);
   }
   var bzPoints = vvUpdateGrid_(knowledge, 'Потребность точки', 16),
@@ -191,6 +197,7 @@ function vvUpdateViews_(book, state) {
   // after its source is current, and never churn formulas on every timer tick.
   vvUpdateCheckView_(work.slice(0, 3).concat(work.slice(4)), bzPoints, bzCities, 'база знаний');
   if (state.refreshImports && !state.agentImportsRefreshed) {
+    state.phase = 'Обновление импорта агентской витрины';
     vvUpdateRefreshImports_(agent); state.agentImportsRefreshed = true; vvUpdateSave_(state);
   }
   return vvUpdateCompare_(work,
@@ -283,13 +290,11 @@ function vvUpdateFindRun_(state) {
 }
 
 function vvUpdateSchedule_() {
-  var exists = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'vvContinueDemandUpdate'; });
-  if (!exists) ScriptApp.newTrigger('vvContinueDemandUpdate').timeBased().everyMinutes(1).create();
+  // The permanent worker is installed once by the owner, never by an operator.
 }
 
 function vvUpdateStopSchedule_() {
-  ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'vvContinueDemandUpdate'; })
-    .forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  // Keep the owner trigger alive for the next daily request; idle ticks do no work.
 }
 
 function vvUpdateAuthorize_() {
@@ -301,16 +306,93 @@ function vvUpdateAuthorize_() {
   ]);
 }
 
-function vvUpdateDemand() { vvUpdateAuthorize_(); return vvUpdateLocked_(true); }
-function vvCheckDemandUpdate() { vvUpdateAuthorize_(); return vvUpdateLocked_(false); }
-function vvContinueDemandUpdate() { return vvUpdateLocked_(false); }
+function vvInstallDemandWorker() {
+  vvUpdateAuthorize_();
+  vvUpdateBook_(); vvUpdateBookId_('VV_KNOWLEDGE_BOOK_ID'); vvUpdateBookId_('VV_AGENT_BOOK_ID');
+  vvUpdateApi_(VV_UPDATE.workflow);
+  var props = PropertiesService.getScriptProperties();
+  var trigger = ScriptApp.newTrigger('vvContinueDemandUpdate').timeBased().everyMinutes(1).create();
+  var id = String(trigger.getUniqueId());
+  props.setProperty(VV_UPDATE.worker, id);
+  props.setProperty(VV_UPDATE.heartbeat, String(Date.now()));
+  ScriptApp.getProjectTriggers().filter(function (t) {
+    return t.getHandlerFunction() === 'vvContinueDemandUpdate' && String(t.getUniqueId()) !== id;
+  }).forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  console.info('Фоновый обработчик обновления установлен. Публикация не запускалась.');
+}
 
-function vvUpdateLocked_(start) {
+function vvUpdateQueueStatus_(book, queue) {
+  var last = Number(PropertiesService.getScriptProperties().getProperty(VV_UPDATE.heartbeat));
+  var stale = !last || Date.now() - last > 10 * 60000;
+  return vvUpdateStatus_(book, {stage: stale ? 'Ожидание обработчика' : 'В очереди', marker: queue.marker,
+    message: stale ? 'Запрос сохранён, но фоновый обработчик не отвечает более 10 минут. Техническому владельцу нужно проверить его триггер.' :
+      queue.kind === 'check' ? 'Проверяем ранее отправленный запрос. Повторная публикация не запускается.' :
+      'Запрос принят. Фоновый обработчик проверит HRM и обновит карту. Можно закрыть таблицу.'});
+}
+
+function vvUpdateMenu_(start) {
+  // Operators need access to the working book only: no external books, tokens or triggers.
+  ScriptApp.requireScopes(ScriptApp.AuthMode.FULL, ['https://www.googleapis.com/auth/spreadsheets']);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try {
+    var book = vvUpdateBook_(), props = PropertiesService.getScriptProperties();
+    var queue = JSON.parse(props.getProperty(VV_UPDATE.queue) || 'null');
+    var state = vvUpdateReadState_();
+    if (queue) return vvUpdateQueueStatus_(book, queue);
+    if (!start && state && state.done && state.runId && state.dispatchAttempted && !state.success) {
+      queue = {marker: Utilities.getUuid(), kind: 'check'};
+      props.setProperty(VV_UPDATE.queue, JSON.stringify(queue));
+      return vvUpdateQueueStatus_(book, queue);
+    }
+    if (!start || (state && !state.done)) {
+      return vvUpdateStatus_(book, state || {stage: 'Готово', message: 'Обновление ещё не запускалось.'});
+    }
+    if (!props.getProperty(VV_UPDATE.worker)) throw Error('Техническая настройка: владелец должен установить фоновый обработчик обновления.');
+    queue = {marker: Utilities.getUuid(), kind: 'update', rawDigest: vvUpdateFull_(book), requestedAt: new Date().toISOString()};
+    props.setProperty(VV_UPDATE.queue, JSON.stringify(queue));
+    return vvUpdateQueueStatus_(book, queue);
+  } catch (error) {
+    var failed = {done: true, stage: 'Не запущено', message: vvUpdateErrorMessage_(error)};
+    if (book && (!state || state.done) && !queue) {
+      vvUpdateSave_(failed); return vvUpdateStatus_(book, failed);
+    }
+    throw error;
+  } finally { lock.releaseLock(); }
+}
+
+function vvUpdateDemand() { return vvUpdateMenu_(true); }
+function vvCheckDemandUpdate() { return vvUpdateMenu_(false); }
+function vvContinueDemandUpdate(event) {
+  var props = PropertiesService.getScriptProperties(), id = props.getProperty(VV_UPDATE.worker);
+  // Ignore legacy operator-owned triggers and calls without the registered event ID.
+  if (!id || !event || String(event.triggerUid) !== id) return;
+  props.setProperty(VV_UPDATE.heartbeat, String(Date.now()));
+  var queue = JSON.parse(props.getProperty(VV_UPDATE.queue) || 'null'), state = vvUpdateReadState_();
+  if (!queue && (!state || state.done)) return;
+  return vvUpdateLocked_(Boolean(queue && queue.kind !== 'check'), queue);
+}
+
+function vvUpdateErrorMessage_(error) {
+  if (/permission|access denied|protected cell|protected sheet|нет доступа|недостаточно прав/i.test(String(error.message))) {
+    return 'Нет прав на изменение служебной витрины. Обновление должен выполнять установленный фоновый обработчик владельца.';
+  }
+  return /^Адреса ТТ не заполнены:|^\[VV_FETCH_(?:NETWORK|OAUTH|POLICY|QUOTA|ARGUMENT)\] |^GitHub |^Связь с GitHub|^Техническая |^Витрины |^Контроль:|^HRM FULL |^Снимок HRM|^Неверный |^Дубль ID|^В HRM FULL|^Опубликованная карта|^Обновление превысило|^Получен неполный|^Найдено несколько/.test(error.message) ? error.message : 'Обновление остановлено. Техническому владельцу нужно проверить выполнение скрипта.';
+}
+
+function vvUpdateLocked_(start, queued) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;
   var book, state;
   try {
     book = vvUpdateBook_(); state = vvUpdateReadState_();
+    if (queued) {
+      var props = PropertiesService.getScriptProperties();
+      var currentQueue = JSON.parse(props.getProperty(VV_UPDATE.queue) || 'null');
+      if (!currentQueue || currentQueue.marker !== queued.marker) return state;
+      if (state && !state.done) return vvUpdateAdvance_(book, state);
+      props.deleteProperty(VV_UPDATE.queue); // Claim only after acquiring the shared script lock.
+    }
     if (state && !state.done) return vvUpdateAdvance_(book, state);
     if (!start) {
       // A failed cloud job may have been retried; check its existing ID without dispatching again.
@@ -327,6 +409,7 @@ function vvUpdateLocked_(start) {
     vvUpdateApi_(VV_UPDATE.workflow); // Check configuration before changing the book.
     state.phase = 'Принятие HRM';
     var rawDigest = vvUpdateFull_(book);
+    if (queued && queued.rawDigest !== rawDigest) throw Error('HRM FULL изменился после нажатия кнопки. Дождитесь окончания вставки и повторите обновление.');
     // Only a script lock is held: refreshDemand has its own document lock.
     SpreadsheetApp.setActiveSpreadsheet(book);
     refreshDemand(); SpreadsheetApp.flush(); vvUpdateControl_(book);
@@ -344,7 +427,7 @@ function vvUpdateLocked_(start) {
     return vvUpdateAdvance_(book, state);
   } catch (error) {
     // Never expose raw network exceptions or credentials in a cell.
-    var message = /^Адреса ТТ не заполнены:|^\[VV_FETCH_(?:NETWORK|OAUTH|POLICY|QUOTA|ARGUMENT)\] |^GitHub |^Связь с GitHub|^Техническая |^Витрины |^Контроль:|^HRM FULL |^Снимок HRM|^Неверный |^Дубль ID|^В HRM FULL|^Опубликованная карта|^Обновление превысило|^Получен неполный|^Найдено несколько/.test(error.message) ? error.message : 'Обновление остановлено. Техническому владельцу нужно проверить выполнение скрипта.';
+    var message = vvUpdateErrorMessage_(error);
     if (book) {
       state = state || {done: true}; state.stage = state.done && !state.marker ? 'Не запущено' : 'Требуется проверка'; state.message = message;
       state.lastError = message; state.prepareErrors = (state.prepareErrors || 0) + 1;
