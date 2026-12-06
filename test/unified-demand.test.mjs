@@ -122,13 +122,148 @@ test('menu consent is required before locking or modifying any shared update sta
     const c = await appsScript();
     c.ScriptApp = {AuthMode: {FULL: 'full'}, requireScopes(mode, scopes) {
       assert.equal(mode, 'full');
-      assert.ok(scopes.includes('https://www.googleapis.com/auth/script.external_request'));
-      assert.ok(scopes.includes('https://www.googleapis.com/auth/script.scriptapp'));
+      assert.equal(scopes.length, 1);
+      assert.equal(scopes[0], 'https://www.googleapis.com/auth/spreadsheets');
       throw Error('Google consent prompt');
     }};
     c.vvUpdateLocked_ = () => assert.fail('Consent must precede shared state access');
     assert.throws(() => c[command](), /Google consent prompt/);
   }
+});
+
+async function workerFixture() {
+  const c = await appsScript(), props = new Map([[c.VV_UPDATE.worker, 'owner-trigger'],
+    [c.VV_UPDATE.heartbeat, String(Date.now())]]);
+  c.PropertiesService = {getScriptProperties: () => ({
+    getProperty: key => props.get(key) || null,
+    setProperty(key, value) { props.set(key, value); }, deleteProperty(key) { props.delete(key); }
+  })};
+  c.ScriptApp = {AuthMode: {FULL: 'full'}, requireScopes() {}};
+  c.LockService = {getScriptLock: () => ({tryLock: () => true, releaseLock() {}})};
+  c.vvUpdateBook_ = () => ({}); c.vvUpdateFull_ = () => 'raw-digest';
+  c.vvUpdateStatus_ = (_, state) => state;
+  let uuid = 0;
+  c.Utilities = {getUuid: () => 'uuid-' + (++uuid), formatDate: () => '06.12.2026'};
+  return {c, props};
+}
+
+test('operator menu queues once without accessing external books, network or triggers', async () => {
+  const {c, props} = await workerFixture();
+  c.SpreadsheetApp = {openById() { assert.fail('Operator cannot edit external books'); }};
+  c.UrlFetchApp = {fetch() { assert.fail('Operator cannot call GitHub'); }};
+  c.ScriptApp.newTrigger = () => assert.fail('Operator must not install a trigger');
+  c.vvUpdateLocked_ = () => assert.fail('Operator must not run the publisher');
+  const first = c.vvUpdateDemand(), queue = props.get(c.VV_UPDATE.queue);
+  assert.equal(first.stage, 'В очереди'); assert.ok(!first.announcement);
+  assert.equal(c.vvUpdateDemand().marker, first.marker);
+  assert.equal(c.vvCheckDemandUpdate().marker, first.marker);
+  assert.equal(props.get(c.VV_UPDATE.queue), queue);
+});
+
+test('only the registered owner trigger processes requests; idle ticks and old triggers do nothing', async () => {
+  const {c, props} = await workerFixture();
+  let calls = 0;
+  c.vvUpdateLocked_ = (start, queue) => { calls++; assert.equal(start, true); assert.equal(queue.rawDigest, 'raw-digest'); };
+  c.vvUpdateDemand();
+  c.vvContinueDemandUpdate(); c.vvContinueDemandUpdate({triggerUid: 'old-operator-trigger'});
+  assert.equal(calls, 0);
+  c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'}); assert.equal(calls, 1);
+  props.delete(c.VV_UPDATE.queue);
+  props.set(c.VV_UPDATE.state, JSON.stringify({done: true, runId: 123, success: false}));
+  c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'}); assert.equal(calls, 1);
+});
+
+test('worker claims a queue under lock once and refuses HRM changed after the click', async () => {
+  const {c, props} = await workerFixture();
+  c.vvUpdateDemand(); const request = JSON.parse(props.get(c.VV_UPDATE.queue));
+  let preflights = 0;
+  c.vvUpdateApi_ = () => { preflights++; return {}; };
+  c.vvUpdateFull_ = () => 'changed-input';
+  c.refreshDemand = () => assert.fail('Changed HRM must be rejected before acceptance');
+  const result = c.vvUpdateLocked_(true, request);
+  assert.equal(result.done, true); assert.match(result.message, /HRM FULL изменился после/);
+  assert.equal(props.has(c.VV_UPDATE.queue), false);
+  c.vvUpdateLocked_(true, request); assert.equal(preflights, 1);
+});
+
+test('lock contention leaves the owner request queued for the next tick', async () => {
+  const {c, props} = await workerFixture();
+  c.vvUpdateDemand(); const queue = props.get(c.VV_UPDATE.queue);
+  c.LockService = {getScriptLock: () => ({tryLock: () => false})};
+  c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'});
+  assert.equal(props.get(c.VV_UPDATE.queue), queue);
+});
+
+test('operator check never resumes publication under the operator identity', async () => {
+  const {c, props} = await workerFixture();
+  props.set(c.VV_UPDATE.state, JSON.stringify({marker: 'pending', done: false, stage: 'Сверка витрин'}));
+  c.vvUpdateAdvance_ = () => assert.fail('Only owner may advance');
+  assert.equal(c.vvCheckDemandUpdate().marker, 'pending');
+  assert.equal(c.vvUpdateDemand().marker, 'pending');
+  assert.equal(props.has(c.VV_UPDATE.queue), false);
+});
+
+test('operator-to-owner handoff runs the real preparation and dispatches once', async () => {
+  const {c, props} = await workerFixture();
+  let actor = 'operator', posts = 0;
+  const ownerOnly = () => assert.equal(actor, 'owner');
+  c.vvUpdateApi_ = (path, body) => { ownerOnly(); if (body) posts++; return {}; };
+  const book = {getSheetByName: () => ({getLastRow: () => 1, getRange: () => ({getValue: () => 'source'})})};
+  c.vvUpdateBook_ = () => book;
+  c.SpreadsheetApp = {setActiveSpreadsheet: ownerOnly, flush: ownerOnly};
+  c.refreshDemand = ownerOnly; c.vvUpdateControl_ = ownerOnly;
+  c.vvUpdateViews_ = () => { ownerOnly(); return {}; };
+  c.vvUpdateFreeze_ = ownerOnly; c.vvUpdateFindRun_ = () => { ownerOnly(); return null; };
+  c.vvUpdateDemand(); assert.equal(posts, 0);
+  actor = 'owner'; c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'});
+  assert.equal(posts, 1); assert.equal(props.has(c.VV_UPDATE.queue), false);
+  c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'}); assert.equal(posts, 1);
+  actor = 'operator'; c.vvCheckDemandUpdate(); assert.equal(posts, 1);
+});
+
+test('failed cloud reconciliation is queued and executed by owner without a new dispatch', async () => {
+  const {c, props} = await workerFixture();
+  props.set(c.VV_UPDATE.state, JSON.stringify({marker: 'existing', done: true, runId: 123, dispatchAttempted: true, success: false}));
+  let advanced = 0;
+  c.vvUpdateAdvance_ = (_, state) => { advanced++; assert.equal(state.runId, 123); return state; };
+  c.vvUpdateApi_ = () => assert.fail('No new preflight or dispatch');
+  c.vvCheckDemandUpdate(); assert.equal(advanced, 0);
+  assert.equal(JSON.parse(props.get(c.VV_UPDATE.queue)).kind, 'check');
+  c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'});
+  assert.equal(advanced, 1); assert.equal(props.has(c.VV_UPDATE.queue), false);
+});
+
+test('stale worker and invalid HRM do not report a successful update', async () => {
+  const {c, props} = await workerFixture();
+  props.set(c.VV_UPDATE.heartbeat, String(Date.now() - 11 * 60000));
+  assert.equal(c.vvUpdateDemand().stage, 'Ожидание обработчика');
+  props.delete(c.VV_UPDATE.queue);
+  c.vvUpdateFull_ = () => { throw Error('HRM FULL пуст'); };
+  const state = c.vvUpdateDemand();
+  assert.equal(state.stage, 'Не запущено'); assert.equal(state.done, true);
+  assert.equal(state.message, 'HRM FULL пуст'); assert.ok(!state.announcement);
+  assert.equal(props.has(c.VV_UPDATE.queue), false);
+});
+
+test('owner installation registers one canonical worker and replaces only its own old trigger', async () => {
+  const {c, props} = await workerFixture(); let deleted = [], preflight = 0;
+  c.vvUpdateBookId_ = () => 'configured'; c.vvUpdateApi_ = () => { preflight++; };
+  const trigger = id => ({getUniqueId: () => id, getHandlerFunction: () => 'vvContinueDemandUpdate'});
+  const created = trigger('new-owner');
+  const builder = {timeBased() { return this; }, everyMinutes(n) { assert.equal(n, 1); return this; }, create: () => created};
+  c.ScriptApp.newTrigger = name => { assert.equal(name, 'vvContinueDemandUpdate'); return builder; };
+  c.ScriptApp.getProjectTriggers = () => [created, trigger('old-owner')];
+  c.ScriptApp.deleteTrigger = t => deleted.push(t.getUniqueId());
+  c.vvInstallDemandWorker(); assert.equal(preflight, 1);
+  assert.equal(props.get(c.VV_UPDATE.worker), 'new-owner'); assert.deepEqual(deleted, ['old-owner']);
+  assert.equal(props.has(c.VV_UPDATE.queue), false);
+});
+
+test('permission errors use fixed actionable text without leaking original exceptions', async () => {
+  const c = await appsScript();
+  const message = c.vvUpdateErrorMessage_(Error('Permission denied: private-book-id secret-token'));
+  assert.match(message, /Нет прав на изменение служебной витрины/);
+  assert.doesNotMatch(message, /private-book|secret-token/);
 });
 
 test('failed new preflight never inherits a completed request or corrupts its success', async () => {
