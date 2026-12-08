@@ -298,3 +298,13 @@ legend { margin-bottom: 4px; }
   .detail-actions .button { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0s !important; animation-duration: .01s !important; } }
+
+.candidate-picker { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--green); border-radius: 10px; background: var(--mint); }
+.picker-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.picker-actions select { min-width: 0; max-width: 100%; min-height: 41px; border: 1px solid var(--line); border-radius: 8px; padding: 0 8px; background: white; }
+#picker-status { font-size: 12px; color: var(--muted); }
+.picker-crosshair { position: absolute; z-index: 610; top: 50%; left: 50%; transform: translate(-50%, -50%); pointer-events: none; color: #172a21; font: 700 42px/1 monospace; text-shadow: 0 0 3px white, 0 0 3px white; }
+#map-frame.is-picking .leaflet-marker-pane, #map-frame.is-picking .leaflet-shadow-pane { visibility: hidden; }
+#map-frame.is-picking .leaflet-overlay-pane { visibility: hidden; }
+#map-frame.is-picking .map-legend, #map-frame.is-picking .recenter { display: none; }
+@media (max-width: 759px) { .picker-actions select { flex: 1; } .picker-actions .primary { flex-basis: 100%; white-space: normal; } }

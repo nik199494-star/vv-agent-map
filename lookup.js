@@ -1,4 +1,4 @@
-export function setupLookup({input, options, status, lookup, onSelect, min = 3, debounce = 650, empty = 'Ничего не найдено'}) {
+export function setupLookup({input, options, status, lookup, onSelect, min = 3, debounce = 650, empty = 'Ничего не найдено', unavailable = 'Поиск временно недоступен. Повторите запрос.'}) {
   let suggestions = [];
   let active = -1;
   let timer, controller;
@@ -60,10 +60,10 @@ export function setupLookup({input, options, status, lookup, onSelect, min = 3, 
       try {
         const items = await lookup(value, request.signal);
         if (!request.signal.aborted) show(items);
-        else if (timedOut && controller === request) message('Поиск временно недоступен. Повторите запрос.');
+        else if (timedOut && controller === request) message(unavailable);
       } catch (error) {
         if (!request.signal.aborted || timedOut && controller === request) {
-          message(error instanceof TypeError || timedOut ? 'Поиск временно недоступен. Повторите запрос.' : error.message);
+          message(error instanceof TypeError || error instanceof SyntaxError || timedOut ? unavailable : error.message);
         }
       } finally { clearTimeout(timeout); }
     }, debounce);
@@ -78,6 +78,7 @@ export function setupLookup({input, options, status, lookup, onSelect, min = 3, 
       event.preventDefault();
       const item = suggestions[active] ?? (suggestions.length === 1 ? suggestions[0] : null);
       if (item) choose(item);
+      else queue();
       return;
     }
     if (!['ArrowDown', 'ArrowUp'].includes(event.key) || !suggestions.length) return;

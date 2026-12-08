@@ -42,6 +42,7 @@ let updateError = false;
 let filtered = [];
 let withoutCoordinates = [];
 let candidate = null;
+let pickingCandidate = null;
 let candidateMarker, candidateRange, previewPointId;
 let selectedCity = '';
 let cityOptions = [];
@@ -250,7 +251,7 @@ function fit(positions) {
 }
 
 function updateCity(force = false) {
-  if (!map || view !== 'map') return;
+  if (!map || view !== 'map' || pickingCandidate) return;
   if (candidate) {
     if (force) {
       if (candidateRange) map.fitBounds(candidateRange.getBounds(), {padding: [18, 18], maxZoom: 14});
@@ -300,8 +301,8 @@ function renderMap() {
       let failed = 0;
       const tileOptions = {maxZoom: 19, attribution: data.tiles.attribution};
       tiles = L.tileLayer(data.tiles.url, tileOptions);
-      tiles.on('tileload', () => { failed = 0; if (tileBroken) { tileBroken = false; renderMapMessage(); } });
-      tiles.on('tileerror', () => { if (++failed >= 3) { tileBroken = true; renderMapMessage(); } });
+      tiles.on('tileload', () => { failed = 0; if (tileBroken) { tileBroken = false; renderMapMessage(); updateCandidatePick(); } });
+      tiles.on('tileerror', () => { if (++failed >= 3) { tileBroken = true; renderMapMessage(); updateCandidatePick(); } });
       tiles.addTo(map);
     }
     const located = filtered.filter(point => point.location.xy);
@@ -352,6 +353,7 @@ function render(resetList = false) {
 }
 
 function chooseView(value) {
+  if (value === 'list' && pickingCandidate) endCandidatePick(true);
   if (view === value) return;
   view = value;
   $('workspace').classList.toggle('is-list', view === 'list');
@@ -600,7 +602,63 @@ $('search').addEventListener('keydown', event => {
   showLookupPoint(id);
 });
 
+function updateCandidatePick() {
+  if (!pickingCandidate) return;
+  const ready = map.getZoom() >= 13 && !tileBroken;
+  $('confirm-candidate').disabled = !ready;
+  $('picker-status').textContent = tileBroken ? 'Подложка карты недоступна. Дождитесь её загрузки, чтобы точно выбрать место.'
+    : ready ? 'Проверьте место под перекрестием и нажмите «Использовать это место».' : 'Приблизьте карту до улиц, чтобы выбрать место.';
+}
+
+function endCandidatePick(restore = false) {
+  const previous = pickingCandidate;
+  pickingCandidate = null;
+  $('candidate-picker').hidden = true;
+  $('picker-crosshair').hidden = true;
+  $('map-frame').classList.remove('is-picking');
+  if (restore && previous) {
+    map.setView(previous.center, previous.zoom);
+    movedByUser = previous.moved;
+    chooseView(previous.view);
+  }
+}
+
+$('pick-candidate').addEventListener('click', () => {
+  if (!map || pickingCandidate) return;
+  closeCandidateLookup();
+  pickingCandidate = {center: map.getCenter(), zoom: map.getZoom(), view, moved: movedByUser};
+  $('picker-city').replaceChildren(new Option('Выберите город', ''), ...data.cities.map(city => new Option(city, city)));
+  $('picker-city').value = selectedCity;
+  $('candidate-picker').hidden = false;
+  $('picker-crosshair').hidden = false;
+  $('map-frame').classList.add('is-picking');
+  chooseView('map');
+  requestAnimationFrame(() => { map.invalidateSize(); updateCandidatePick(); });
+  $('candidate-picker').scrollIntoView({block: 'nearest'});
+  $('picker-city').focus({preventScroll: true});
+});
+$('picker-city').addEventListener('change', () => {
+  const city = $('picker-city').value;
+  const center = findCityCenter(locations.cities, city)
+    || data.points.find(point => point.city === city && point.location.xy)?.location.xy;
+  if (center) map.setView(center, 12);
+  updateCandidatePick();
+});
+$('cancel-candidate').addEventListener('click', () => { endCandidatePick(true); $('pick-candidate').focus(); });
+$('confirm-candidate').addEventListener('click', () => {
+  if (!pickingCandidate || map.getZoom() < 13 || tileBroken) return;
+  const {lat, lng} = map.getCenter();
+  const area = $('picker-city').value;
+  endCandidatePick();
+  $('candidate-search').value = 'Место, выбранное на карте';
+  selectCandidate({label: 'Место, выбранное на карте', area, kind: 'Указано вручную', xy: [lat, lng]});
+});
+$('map').addEventListener('keydown', event => {
+  if (pickingCandidate && event.key === 'Escape') { endCandidatePick(true); $('pick-candidate').focus(); }
+});
+
 function selectCandidate(item) {
+  endCandidatePick();
   candidate = item;
   previewPointId = undefined;
   movedByUser = false;
@@ -619,7 +677,8 @@ function selectCandidate(item) {
 }
 
 const closeCandidateLookup = setupLookup({input: $('candidate-search'), options: $('candidate-options'), status: $('candidate-status'),
-  lookup: searchCandidate, onSelect: selectCandidate, empty: 'Адрес не найден. Уточните город или название улицы.'});
+  lookup: searchCandidate, onSelect: selectCandidate, empty: 'Адрес не найден. Уточните город или название улицы.',
+  unavailable: 'Сервис поиска адресов не отвечает. Нажмите «Указать место на карте» — подбор ТТ продолжит работать.'});
 const closeStoreLookup = setupLookup({input: $('search'), options: $('store-options'), status: $('store-status'), debounce: 120, min: 2,
   lookup(value) {
     const terms = normalize(value).split(' ').filter(term => term && term !== 'тт');
@@ -719,7 +778,10 @@ if (window.L?.markerClusterGroup) {
   cluster = L.markerClusterGroup({maxClusterRadius: 55, showCoverageOnHover: false, spiderfyOnMaxZoom: true,
     iconCreateFunction: item => L.divIcon({className: 'map-cluster-wrap', iconSize: [44, 44], html: `<span class="map-cluster">${item.getChildCount()}</span>`}),
   }).addTo(map);
+  $('pick-candidate').hidden = false;
   map.on('dragstart', () => { movedByUser = true; });
+  map.on('moveend zoomend', updateCandidatePick);
+  map.on('click', event => { if (pickingCandidate) map.panTo(event.latlng); });
   new ResizeObserver(() => {
     if (view === 'map') map.invalidateSize({pan: false});
   }).observe($('map-frame'));

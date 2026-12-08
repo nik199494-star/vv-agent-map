@@ -49,10 +49,10 @@ const coordinates = Object.fromEntries(
     }),
 );
 
-async function openMap(page, stores = points, coordinateRows = coordinates) {
+async function openMap(page, stores = points, coordinateRows = coordinates, {selectCandidate = true, cityCenters} = {}) {
   const data = {
     'coordinates.json': Buffer.from(JSON.stringify(coordinateRows)),
-    'ru-city-centers.json': await readFile(new URL('../ru-city-centers.json', import.meta.url)),
+    'ru-city-centers.json': cityCenters ? Buffer.from(JSON.stringify(cityCenters)) : await readFile(new URL('../ru-city-centers.json', import.meta.url)),
     'rollback.json': Buffer.from(JSON.stringify({schema: 1, active: false})),
   };
   const hash = name => createHash('sha256').update(data[name]).digest('hex');
@@ -66,7 +66,8 @@ async function openMap(page, stores = points, coordinateRows = coordinates) {
   await page.route('https://photon.komoot.io/api/**', route => route.fulfill({
     headers: {'access-control-allow-origin': '*'}, json: {features: [station]},
   }));
-  await page.route('https://tile.openstreetmap.org/**', route => route.abort());
+  await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4//8/AwAI/AL+p5qgoAAAAABJRU5ErkJggg==', 'base64')}));
   await page.route(`${origin}/**`, async route => {
     const asset = new URL(route.request().url()).pathname.slice(1) || 'index.html';
     if (!assets.includes(asset)) return route.fulfill({status: 404});
@@ -80,8 +81,10 @@ async function openMap(page, stores = points, coordinateRows = coordinates) {
   await page.locator('#refresh:enabled').waitFor();
   assert.equal(await content(page, '#count-label'), 'ТТ с открытой потребностью');
   assert.equal(await page.locator('#start-hint').isVisible(), true);
-  await page.locator('#candidate-search').fill('метро Станция проверки');
-  await page.getByRole('option', {name: /Станция проверки/}).click();
+  if (selectCandidate) {
+    await page.locator('#candidate-search').fill('метро Станция проверки');
+    await page.getByRole('option', {name: /Станция проверки/}).click();
+  }
   return publish;
 }
 
@@ -383,4 +386,56 @@ test('Chromium: all roles at ТТ №4743 are adult-only in the card and clipboa
   }, 2);
   assert.deepEqual(await groupIds(page, '#results'), ['4743', '4744']);
   assert.deepEqual(errors, []);
+});
+
+
+test('Chromium: a failed geocoder keeps manual map selection available and Enter retries the same query', {skip, timeout: 90_000}, async t => {
+  const {chromium} = await import(pathToFileURL(playwrightPath));
+  const browser = await chromium.launch({executablePath: chromePath});
+  t.after(() => browser.close());
+  for (const viewport of viewports) {
+    await t.test(`${viewport.width}×${viewport.height}`, async () => {
+      const page = await browser.newPage({viewport});
+      try {
+        const errors = []; page.on('pageerror', error => errors.push(error.message));
+        await openMap(page, points, coordinates, {selectCandidate: false, cityCenters: {'москва': [55, 37]}});
+        await page.unroute('https://photon.komoot.io/api/**');
+        let attempts = 0;
+        await page.route('https://photon.komoot.io/api/**', route => { attempts++; return route.abort(); });
+        await page.locator('#candidate-search').fill('Москва Арбатская');
+        await page.getByText('Сервис поиска адресов не отвечает.', {exact: false}).waitFor();
+        assert.equal(attempts, 1);
+        await page.locator('#pick-candidate').click();
+        assert.equal(await page.locator('#candidate-picker').isVisible(), true);
+        assert.equal(await page.locator('#confirm-candidate').isEnabled(), false);
+        await page.locator('#picker-city').selectOption('Москва');
+        await page.getByRole('button', {name: 'Приблизить', exact: true}).click();
+        await page.locator('#confirm-candidate:enabled').waitFor();
+        await page.locator('#confirm-candidate').click();
+        assert.equal(await page.locator('#candidate-picker').isVisible(), false);
+        assert.match(await content(page, '#candidate-label'), /Место, выбранное на карте.*Указано вручную/);
+        assert.equal(await page.locator('#candidate-search').inputValue(), 'Место, выбранное на карте');
+        await assertGroups(page, ['101', '107', '102'], ['105', '106', '108', '104'], 160);
+        assert.equal(attempts, 1);
+        // Cancel preserves the previous selected place, distance groups and list view.
+        await page.locator('#list-view').click();
+        await page.locator('#pick-candidate').click();
+        await page.locator('#cancel-candidate').click();
+        assert.equal(await page.locator('#list-view').getAttribute('aria-pressed'), 'true');
+        await assertGroups(page, ['101', '107', '102'], ['105', '106', '108', '104'], 160);
+        await page.locator('#clear-candidate').click();
+        await page.locator('#candidate-search').fill('Москва Арбатская');
+        await page.getByText('Сервис поиска адресов не отвечает.', {exact: false}).waitFor();
+        assert.equal(attempts, 2);
+        await page.unroute('https://photon.komoot.io/api/**');
+        await page.route('https://photon.komoot.io/api/**', route => { attempts++; return route.fulfill({json: {features: [station]}}); });
+        await page.locator('#candidate-search').press('Enter');
+        await page.getByRole('option', {name: /Станция проверки/}).click();
+        assert.equal(attempts, 3);
+        await assertGroups(page, ['101', '107', '102'], ['105', '106', '108', '104'], 160);
+        assert.deepEqual(errors, []);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      } finally { await page.close(); }
+    });
+  }
 });

@@ -45,6 +45,7 @@
       </div>
     </section>
     <p class="start-hint" id="start-hint">Укажите адрес кандидата, чтобы найти ближайшие ТТ.</p>
+    <button class="text-button" id="pick-candidate" type="button" hidden>Указать место на карте</button>
     <p class="lookup-privacy" id="candidate-privacy">Поиск обслуживает <a href="https://www.komoot.com/privacy" target="_blank" rel="noopener noreferrer">Photon</a>. Достаточно улицы или метро.</p>
 
     <section class="summary" aria-label="Итоги подбора">
@@ -68,10 +69,20 @@
         <button class="button" id="list-view" type="button" aria-pressed="false">Список</button>
       </div>
     </div>
+    <section class="candidate-picker" id="candidate-picker" aria-label="Выбор места кандидата" hidden>
+      <p id="picker-help">Выберите город, приблизьте карту и совместите перекрестие с нужным местом. Можно нажать на карту или передвинуть её.</p>
+      <div class="picker-actions">
+        <label for="picker-city">Город</label><select id="picker-city"><option value="">Выберите город</option></select>
+        <button class="button primary" id="confirm-candidate" type="button" disabled>Использовать это место</button>
+        <button class="button" id="cancel-candidate" type="button">Отмена</button>
+      </div>
+      <p id="picker-status" role="status">Приблизьте карту до улиц, чтобы выбрать место.</p>
+    </section>
     <div class="workspace" id="workspace">
       <section class="map-panel" aria-label="Карта торговых точек">
         <div class="map-frame" id="map-frame">
           <div id="map" aria-label="Карта торговых точек ВкусВилл"></div>
+          <span class="picker-crosshair" id="picker-crosshair" aria-hidden="true" hidden>+</span>
           <button type="button" class="icon-button recenter" id="recenter" aria-label="Показать подходящие ТТ на карте" title="Показать подходящие ТТ на карте"><span data-icon="target"></span></button>
           <div class="map-message" id="map-message" hidden></div>
           <div class="map-legend" id="legend" hidden><strong>Приоритет</strong><div id="legend-items"></div></div>
