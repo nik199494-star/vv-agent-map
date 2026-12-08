@@ -4,7 +4,7 @@ import {fetchRelease, selectRelease} from './rollback.js';
 import {readSnapshot, saveSnapshot} from './release-cache.js';
 import {attachLocations, findCityCenter, locationReasons} from './locations.js';
 import {distanceKm, nearbyPoints, searchCandidate} from './nearby.js';
-import {setupLookup} from './lookup.js';
+import {setupLookup} from './lookup.js?v=20261208-search';
 
 const $ = id => document.getElementById(id);
 const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
