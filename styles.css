@@ -188,12 +188,13 @@ input::placeholder { opacity: 1; color: var(--muted); }
 .detail::backdrop { background: #14291f75; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 9px; margin-bottom: 11px; }
 .detail h2 { font-size: 18px; line-height: 1.2; }
-.close-detail { position: absolute; top: 13px; right: 13px; }
-#detail-title { padding-inline-end: 43px; min-height: 25px; }
-.detail-address-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 3px 0 8px; }
+.point-dialog-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 10px; margin-bottom: 8px; }
+#detail-title { align-self: center; overflow-wrap: anywhere; }
+.close-detail { width: 44px; min-height: 44px; }
+.detail-address-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 8px; }
 .detail-address { display: flex; align-items: baseline; gap: 6px; flex: 1 1 185px; min-width: 0; margin: 0; font-size: 14px; overflow-wrap: anywhere; user-select: text; }
 .detail-address svg { flex: 0 0 15px; }
-.address-copy { min-height: 44px; padding-inline: 9px; font-size: 13px; white-space: normal; }
+.address-copy { min-width: 44px; min-height: 44px; max-width: 100%; padding-inline: 9px; font-size: 13px; white-space: normal; }
 .address-copy svg { width: 15px; height: 15px; }
 .detail-address svg { width: 15px; height: 15px; align-self: center; color: var(--muted); }
 .role-navigation { display: grid; gap: 4px; margin: 5px 0 8px; }
