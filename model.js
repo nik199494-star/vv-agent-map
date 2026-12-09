@@ -99,7 +99,7 @@ export function copyAddress(point) {
     ? city.trim() + ', ' + text : text;
 }
 
-const notConfirmed = /^(?:[-–—]+|нет данных|н\s*\/\s*д|не (?:указан[оаы]?|подтвержден[оаы]?)|требует уточнения|см\.?\s*график\s*hrm)[.!]?$/iu;
+const notConfirmed = /^(?:⚠\uFE0F?\s*)?(?:[-–—]+|нет данных|н\s*\/\s*д|не (?:указан[оаы]?|подтвержден[оаы]?)|уточнить|требует уточнения|см\.?\s*график\s*hrm)[.!]?$/iu;
 const nsvNote = /(?<![\p{L}\d])нсв(?![\p{L}\d])/iu;
 const workHours = /^(?:подработка:\s*)?(?:с\s+)?(?:[01]?\d|2[0-3])(?::[0-5]\d)?\s+до\s+(?:(?:[01]?\d|2[0-3])(?::[0-5]\d)?|24:00)$/iu;
 const clockHours = /^(?:подработка:\s*)?(?:[01]?\d|2[0-3]):[0-5]\d\s*[–—-]\s*(?:(?:[01]?\d|2[0-3]):[0-5]\d|24:00)$/iu;
@@ -151,10 +151,7 @@ export function candidateCopy(point, role) {
     const label = normalize(field?.[1]);
     const value = (field?.[2] ?? line).trim();
     if (!meaningful(value)) continue;
-    if (['мин смена', 'минимальная смена'].includes(label)) {
-      const hours = /^(\d+(?:[,.]\d+)?)\s*ч(?:\.|ас(?:а|ов)?)?$/iu.exec(value);
-      if (hours && Number(hours[1].replace(',', '.')) === role.shift) continue;
-    }
+    const minimumShiftField = label === 'мин смена' || label === 'минимальная смена';
     const repeatedMinimum = /^кандидатов на смены короче (\d+) часов не направляем[.!]?$/iu.exec(value);
     if (repeatedMinimum && Number(repeatedMinimum[1]) === role.shift) continue;
     if (label === 'возраст' && (normalize(value) === normalize(ageText(role.age)) ||
@@ -173,7 +170,14 @@ export function candidateCopy(point, role) {
       continue;
     }
     if (nsvNote.test(label)) continue;
-    const remaining = value.split(/\s*[;·]\s*/u).filter(part => {
+    const clarification = /^(?:⚠\uFE0F?\s*)?уточнить\s*[:,—–-]\s*/iu;
+    const parts = value.split(/\s*[;·]\s*/u)
+      .map(part => minimumShiftField ? part.replace(clarification, '') : part);
+    const remaining = parts.filter(part => {
+      if (minimumShiftField && role.shift !== null) {
+        const duration = /^(\d+(?:[,.]\d+)?)\s*ч(?:\.|ас(?:а|ов)?)?$/iu.exec(part);
+        if (duration && Number(duration[1].replace(',', '.')) === role.shift) return false;
+      }
       const key = normalize(part);
       if (!meaningful(part) || nsvNote.test(part) || !key || notes.has(key)) return false;
       notes.add(key);
@@ -181,7 +185,8 @@ export function candidateCopy(point, role) {
     });
     if (remaining.length) {
       const plain = !label || label === 'прочее';
-      const prefix = hoursField ? 'Комментарий о выходах: ' : plain ? '' : field[1].trim() + ': ';
+      const prefix = minimumShiftField ? 'Условия выхода: ' :
+        hoursField ? 'Комментарий о выходах: ' : plain ? '' : field[1].trim() + ': ';
       extras.push(prefix + remaining.join('; '));
     }
   }

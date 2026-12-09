@@ -52,3 +52,84 @@ test('confirmed refusal of minors is preserved even if the age field is absent o
   assert.doesNotMatch(text, /16–60|НСВ/);
   assert.match(candidateCopy(point, {...limited, age: null, conditions: ''}), /Возраст: От 18 лет/);
 });
+
+const shiftExamples = [
+  {
+    "id": "8145",
+    "city": "Москва",
+    "address": "Москва, ул. Коровий Вал, д. 1А, стр. 2",
+    "role": {
+      "title": "Электровело-курьер (ночь)",
+      "conditions": "Формат: фултайм\nМин. смена: ⚠ уточнить\nЧасы: полный день\n⚠️ Важно: —\nПрочее: НСВ — нет",
+      "schedule": [
+        "full",
+        "night"
+      ],
+      "scheduleRaw": "5 / 2 ночь · 5 / 1 ночь · 6 / 1 только ночь · 2 / 2 в ночь · 4 / 2 ночь · 3 / 3 ночь · 3 / 2 ночь",
+      "shift": null,
+      "age": {
+        "min": 18,
+        "max": null
+      },
+      "nsv": false,
+      "income": {
+        "min": 7000,
+        "max": 7000
+      }
+    }
+  },
+  {
+    "id": "6849",
+    "city": "Москва",
+    "address": "Москва, ш. Рублёвское, д. 70, к. 6",
+    "role": {
+      "title": "Электровело-курьер",
+      "conditions": "Формат: фултайм\nМин. смена: ⚠ уточнить\nЧасы: см. График HRM\n⚠️ Важно: —\nПрочее: НСВ — нет",
+      "schedule": [
+        "full"
+      ],
+      "scheduleRaw": "6 / 1 · 5 / 2 · По согласованию с куратором",
+      "shift": null,
+      "age": {
+        "min": 23,
+        "max": null
+      },
+      "nsv": false,
+      "income": {
+        "min": 5000,
+        "max": 5000
+      }
+    }
+  }
+];
+
+test('real 8145 and 6849 show one minimum shift line and keep their role conditions', () => {
+  for (const {role, ...store} of shiftExamples) {
+    const text = candidateCopy(store, role);
+    const minimum = text.split('\n').filter(line => /^(?:мин\.|минимальная) смена:/iu.test(line));
+    assert.deepEqual(minimum, ['Минимальная смена: Требует уточнения']);
+    assert.doesNotMatch(text, /⚠|НСВ/iu);
+    assert.ok(text.includes(store.address));
+  }
+  const [night, day] = shiftExamples.map(({role, ...store}) => candidateCopy(store, role));
+  assert.match(night, /График: Ночные смены/);
+  assert.match(night, /Комментарий о выходах: полный день/);
+  assert.match(night, /Возраст: От 18 лет/);
+  assert.match(day, /График: 6\/1, 5\/2/);
+  assert.match(day, /Возраст: От 23 лет/);
+});
+
+test('minimum shift placeholders and repeated hours do not erase additional restrictions', () => {
+  const cases = [
+    {shift: null, line: 'Мин. смена: ⚠️ уточнить; Только в выходные'},
+    {shift: null, line: 'Минимальная смена: ⚠ уточнить — Только в выходные'},
+    {shift: 8, line: 'Мин. смена: 8 часов; Только в выходные'},
+  ];
+  for (const {shift, line} of cases) {
+    const text = candidateCopy(point, {...role, shift, conditions: line});
+    assert.deepEqual(text.split('\n').filter(row => /^(?:мин\.|минимальная) смена:/iu.test(row)),
+      ['Минимальная смена: ' + (shift === null ? 'Требует уточнения' : '8 ч')]);
+    assert.match(text, /^Условия выхода: Только в выходные$/m);
+    assert.doesNotMatch(text, /⚠/u);
+  }
+});

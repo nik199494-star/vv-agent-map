@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
+import {createServer} from 'node:http';
 import test from 'node:test';
 import {pathToFileURL} from 'node:url';
 import {assets} from '../build.mjs';
@@ -49,7 +50,7 @@ const coordinates = Object.fromEntries(
     }),
 );
 
-async function openMap(page, stores = points, coordinateRows = coordinates, {selectCandidate = true, cityCenters} = {}) {
+async function mapTestData(stores, coordinateRows, cityCenters) {
   const data = {
     'coordinates.json': Buffer.from(JSON.stringify(coordinateRows)),
     'ru-city-centers.json': cityCenters ? Buffer.from(JSON.stringify(cityCenters)) : await readFile(new URL('../ru-city-centers.json', import.meta.url)),
@@ -63,6 +64,11 @@ async function openMap(page, stores = points, coordinateRows = coordinates, {sel
     }));
   }
   publish(stores);
+  return {data, publish};
+}
+
+async function openMap(page, stores = points, coordinateRows = coordinates, {selectCandidate = true, cityCenters} = {}) {
+  const {data, publish} = await mapTestData(stores, coordinateRows, cityCenters);
   await page.route('https://photon.komoot.io/api/**', route => route.fulfill({
     headers: {'access-control-allow-origin': '*'}, json: {features: [station]},
   }));
@@ -496,4 +502,86 @@ test('Chromium: copy address and selected role on desktop and phone, with manual
       assert.equal(await page.getByRole('button', {name: 'Адрес скопирован', exact: true}).count(), 0);
     });
   }
+});
+
+test('Chromium: a previously opened map loads matching app, model and styles with a warm HTTP cache', {skip, timeout: 35_000}, async t => {
+  const {chromium} = await import(pathToFileURL(playwrightPath));
+  const browser = await chromium.launch({executablePath: chromePath});
+  t.after(() => browser.close());
+
+  const files = Object.fromEntries(await Promise.all(assets.map(async name =>
+    [name, await readFile(new URL('../' + name, import.meta.url))])));
+  const {data} = await mapTestData(points, coordinates);
+  Object.assign(files, data);
+  const html = files['index.html'].toString();
+  const version = html.match(/src="\.\/app\.js\?v=([^"]+)"/)?.[1];
+  assert.ok(version);
+  assert.notEqual(version, '20261208-search');
+  assert.ok(html.includes('href="./styles.css?v=' + version + '"'));
+  assert.ok(files['app.js'].toString().includes("from './model.js?v=" + version + "';"));
+
+  const previousHtml = html.replaceAll('?v=' + version, '?v=20261208-search');
+  const legacyModel = files['model.js'].toString().split('\nexport function copyAddress(')[0];
+  const previous = {
+    '/app.js?v=20261208-search': [
+      "import {UNKNOWN} from './model.js';",
+      "document.getElementById('count').textContent = UNKNOWN ? 'Старая версия' : '';",
+    ].join('\n'),
+    '/model.js': legacyModel,
+    '/styles.css?v=20261208-search': ':root { --fixture-old-css: 1; }',
+  };
+  let released = false;
+  const server = createServer((request, response) => {
+    const requestUrl = new URL(request.url, 'http://127.0.0.1');
+    const asset = requestUrl.pathname === '/' ? 'index.html' : requestUrl.pathname.slice(1);
+    const stale = previous[requestUrl.pathname + requestUrl.search];
+    const body = stale ?? (asset === 'index.html' && !released ? previousHtml : files[asset]);
+    if (body === undefined) {
+      response.writeHead(404).end();
+      return;
+    }
+    const type = mimeTypes[asset.split('.').pop()] || 'application/json';
+    response.writeHead(200, {
+      'Content-Type': type,
+      'Cache-Control': stale ? 'public, max-age=3600' : 'no-store',
+    }).end(body);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+
+  // Request interception disables Chromium's network cache. Use a real local server.
+  await page.goto(url, {waitUntil: 'domcontentloaded'});
+  await page.waitForFunction(() => document.getElementById('count').textContent === 'Старая версия');
+  for (const name of Object.keys(previous)) {
+    const resource = new URL(name, url).href;
+    assert.ok(await page.evaluate(address => performance.getEntriesByName(address).some(e => e.transferSize > 0), resource));
+  }
+  const warmPage = await context.newPage();
+  await warmPage.goto(url, {waitUntil: 'domcontentloaded'});
+  await warmPage.waitForFunction(() => document.getElementById('count').textContent === 'Старая версия');
+  for (const name of Object.keys(previous)) {
+    const resource = new URL(name, url).href;
+    assert.ok(await warmPage.evaluate(address => performance.getEntriesByName(address).some(e => e.transferSize === 0), resource));
+  }
+  await warmPage.close();
+
+  released = true;
+  assert.equal(await content(page, '#count'), 'Старая версия');
+  await page.reload({waitUntil: 'domcontentloaded'});
+  await page.waitForFunction(expected => document.getElementById('count').textContent === expected, String(points.length));
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--fixture-old-css')), '');
+  for (const file of ['app.js', 'model.js', 'styles.css']) {
+    assert.ok(await page.evaluate(address => performance.getEntriesByName(address).some(e => e.transferSize > 0),
+      new URL(file + '?v=' + version, url).href));
+  }
+  await page.locator('#open-store-lookup').click();
+  await page.locator('#search').fill('101');
+  await page.getByRole('option', {name: /ТТ №101/}).click();
+  assert.ok(await page.getByRole('button', {name: 'Скопировать адрес', exact: true}).isVisible());
+  assert.deepEqual(errors, []);
 });
