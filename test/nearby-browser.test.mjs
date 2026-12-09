@@ -504,6 +504,66 @@ test('Chromium: copy address and selected role on desktop and phone, with manual
   }
 });
 
+test('Chromium: the store header keeps close and copy address separate on narrow screens', {skip, timeout: 45_000}, async t => {
+  const {chromium} = await import(pathToFileURL(playwrightPath));
+  const browser = await chromium.launch({executablePath: chromePath});
+  t.after(() => browser.close());
+  const stores = [
+    {...point('6875', 'Астрахань', [autoDay('Высокий', 4)]), address: 'Астрахань, ул. Кирова, д. 1'},
+    {...point('6876', 'Александровско'.repeat(5), [autoDay('Высокий', 4)]),
+      address: 'пос. Александровский, пр. Железнодорожный, павильон ' + 'СевероЗападный'.repeat(6)},
+  ];
+  for (const width of [320, 360, 390]) {
+    await t.test(`${width} px`, async t => {
+      const page = await browser.newPage({viewport: {width, height: 740}, isMobile: true, hasTouch: true,
+        permissions: ['clipboard-read', 'clipboard-write']});
+      t.after(() => page.close());
+      await openMap(page, stores, {}, {selectCandidate: false});
+      const dialog = page.locator('#detail');
+      const close = dialog.getByRole('button', {name: 'Закрыть карточку'});
+      const copy = dialog.getByRole('button', {name: 'Скопировать адрес'});
+      for (const store of stores) {
+        await page.locator('#open-store-lookup').tap();
+        await page.locator('#search').fill(store.id);
+        await page.getByRole('option', {name: new RegExp(`ТТ №${store.id}`)}).tap();
+        assert.equal(await dialog.getByRole('heading', {level: 2}).textContent(), `ТТ №${store.id} — ${store.city}`);
+
+        await page.keyboard.press('Tab');
+        assert.equal(await copy.evaluate(button => button === document.activeElement), true);
+        await page.keyboard.press('Shift+Tab');
+        const layout = await dialog.evaluate(element => {
+          const box = selector => element.querySelector(selector).getBoundingClientRect().toJSON();
+          const button = element.querySelector('#close-detail');
+          const {outlineOffset, outlineWidth} = getComputedStyle(button);
+          return {
+            close: box('#close-detail'), title: box('#detail-title'),
+            address: box('.detail-address'), copy: box('[data-copy-address]'),
+            outline: parseFloat(outlineOffset) + parseFloat(outlineWidth),
+            keyboardFocus: button.matches(':focus-visible'),
+            overflow: element.scrollWidth > element.clientWidth || document.documentElement.scrollWidth > innerWidth,
+          };
+        });
+        assert.equal(layout.keyboardFocus, true);
+        assert.ok(layout.outline > 0);
+        for (const [label, box] of [['close', layout.close], ['copy', layout.copy]]) {
+          assert.ok(box.width >= 44 && box.height >= 44, `${label} target must be at least 44×44 px`);
+        }
+        assert.ok(layout.title.right <= layout.close.left - layout.outline, 'close focus outline must clear the title');
+        assert.ok(Math.min(layout.address.top, layout.copy.top) >= layout.close.bottom + layout.outline,
+          'close focus outline must clear the address and copy button');
+        assert.equal(layout.overflow, false);
+
+        await copy.tap();
+        await dialog.getByRole('button', {name: 'Адрес скопирован'}).waitFor();
+        const expectedAddress = store.address.startsWith(store.city) ? store.address : `${store.city}, ${store.address}`;
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expectedAddress);
+        await close.tap();
+        await dialog.waitFor({state: 'hidden'});
+      }
+    });
+  }
+});
+
 test('Chromium: a previously opened map loads matching app, model and styles with a warm HTTP cache', {skip, timeout: 35_000}, async t => {
   const {chromium} = await import(pathToFileURL(playwrightPath));
   const browser = await chromium.launch({executablePath: chromePath});

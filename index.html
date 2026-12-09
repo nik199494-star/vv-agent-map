@@ -11,10 +11,10 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./leaflet.css">
   <link rel="stylesheet" href="./MarkerCluster.css">
-  <link rel="stylesheet" href="./styles.css?v=20261209-candidate-copy">
+  <link rel="stylesheet" href="./styles.css?v=20261209-detail-header">
   <script defer src="./leaflet.js"></script>
   <script defer src="./leaflet.markercluster.js"></script>
-  <script type="module" src="./app.js?v=20261209-candidate-copy"></script>
+  <script type="module" src="./app.js?v=20261209-detail-header"></script>
 </head>
 <body>
   <header class="topbar">
@@ -167,7 +167,10 @@
   </dialog>
 
   <dialog class="detail" id="detail" aria-labelledby="detail-title">
-    <button type="button" class="icon-button close-detail" id="close-detail" aria-label="Закрыть карточку"><span data-icon="close"></span></button>
+    <div class="point-dialog-head">
+      <h2 id="detail-title"></h2>
+      <button type="button" class="icon-button close-detail" id="close-detail" aria-label="Закрыть карточку"><span data-icon="close"></span></button>
+    </div>
     <div id="detail-content"></div>
   </dialog>
   <dialog class="detail manual-copy" id="manual-copy" aria-labelledby="copy-title">

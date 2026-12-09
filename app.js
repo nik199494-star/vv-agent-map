@@ -1,4 +1,4 @@
-import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy} from './model.js?v=20261209-candidate-copy';
+import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy} from './model.js?v=20261209-detail-header';
 import {isOutdated, sourceLabel} from './source.js';
 import {fetchRelease, selectRelease} from './rollback.js';
 import {readSnapshot, saveSnapshot} from './release-cache.js';
@@ -414,6 +414,7 @@ function showPoint(id) {
   if (!point) return;
   selectedPoint = point;
   selectedRole = point.matched?.[0] ?? point.roles[0];
+  $('detail-title').textContent = `ТТ №${point.id}${point.city ? ` — ${point.city}` : ''}`;
   renderDetail();
   $('detail').showModal();
   $('close-detail').focus();
@@ -444,7 +445,6 @@ function renderDetail() {
   const radius = Number($('radius').value);
   const cleanUnits = (value, suffix) => value ? `${value}${/₽|руб|км/iu.test(value) ? '' : suffix}` : UNKNOWN;
   $('detail-content').innerHTML = `
-    <h2 id="detail-title">ТТ №${point.id}${point.city ? ` — ${html(point.city)}` : ''}</h2>
     <div class="detail-address-row"><p class="detail-address">${icon('pin')}<span>${html(address || 'Адрес уточняется')}</span></p>
       ${address ? `<button type="button" class="button address-copy" data-copy-address aria-live="polite">${icon('copy')}Скопировать адрес</button>` : ''}</div>
     ${distance === null ? '' : `<p class="distance-detail">${number(Math.round(distance * 10) / 10)} км по прямой от выбранного места${radius && distance > radius ? ' · за пределами радиуса' : ''}</p>`}
