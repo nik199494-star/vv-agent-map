@@ -439,3 +439,61 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
     });
   }
 });
+
+test('Chromium: copy address and selected role on desktop and phone, with manual fallback', {skip, timeout: 45_000}, async t => {
+  const {chromium} = await import(pathToFileURL(playwrightPath));
+  const browser = await chromium.launch({executablePath: chromePath});
+  t.after(() => browser.close());
+  const address = 'Москва, ул. Коровий Вал, д. 1А, стр. 2';
+  const store = {...point('101', 'Москва', [['auto', ['day', 'full'], 'Высокий', 5, 8],
+    ['electric', [], 'Высокий', 2]]), address};
+  Object.assign(store.roles[0], {age: {min: 18, max: null}, conditions:
+    'Формат: фултайм\nЧасы: 09:00–21:00\nМин. смена: 8 часов\nДокументы: Медкнижка обязательна\nПрочее: НСВ — нет'});
+  const locations = {'101': {city: store.city, address, xy: [55, 37.01]}};
+  const expected = [
+    'ВкусВилл · ТТ №101', address, 'Авто-курьер', 'Формат занятости: Полная занятость',
+    'График: Дневные смены', 'Часы работы: 09:00–21:00', 'Минимальная смена: 8 ч',
+    'Возраст: От 18 лет', 'Документы: Медкнижка обязательна',
+  ].join('\n');
+  for (const viewport of [viewports[0], viewports[2]]) {
+    await t.test(viewport.width + ' px', async t => {
+      const mobile = viewport.width < 760;
+      const page = await browser.newPage({viewport, isMobile: mobile, hasTouch: mobile,
+        permissions: ['clipboard-read', 'clipboard-write']});
+      t.after(() => page.close());
+      await openMap(page, [store], locations);
+      await page.locator('#open-store-lookup').click();
+      await page.locator('#search').fill('101');
+      await page.getByRole('option', {name: /ТТ №101/}).click();
+      assert.match(await page.locator('.distance-detail').innerText(), /км по прямой/);
+      const addressText = page.locator('.detail-address');
+      assert.equal(await addressText.innerText(), address);
+      assert.equal(await addressText.evaluate(el => getComputedStyle(el).userSelect), 'text');
+      const addressButton = page.getByRole('button', {name: 'Скопировать адрес', exact: true});
+      assert.ok((await addressButton.boundingBox()).height >= 44);
+      await (mobile ? addressButton.tap() : addressButton.click());
+      await page.getByRole('button', {name: 'Адрес скопирован', exact: true}).waitFor();
+      const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+      assert.equal(await clipboard(), address);
+      const copyDetails = page.getByRole('button', {name: 'Скопировать данные ТТ', exact: true});
+      await (mobile ? copyDetails.tap() : copyDetails.click());
+      await page.getByRole('button', {name: 'Данные скопированы', exact: true}).waitFor();
+      assert.equal((await clipboard()).replace(/\r\n/g, '\n'), expected);
+      await page.getByRole('button', {name: /Электровело-курьер/}).click();
+      await copyDetails.click();
+      await page.getByRole('button', {name: 'Данные скопированы', exact: true}).waitFor();
+      assert.equal((await clipboard()).replace(/\r\n/g, '\n'), [
+        'ВкусВилл · ТТ №101', address, 'Электровело-курьер',
+        'Формат занятости: Требует уточнения', 'График: Требует уточнения',
+        'Часы работы: Требует уточнения', 'Минимальная смена: Требует уточнения', 'Возраст: Требует уточнения',
+      ].join('\n'));
+      await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'writeText', {
+        configurable: true, value: () => Promise.reject(new Error('Clipboard unavailable')),
+      }));
+      await (mobile ? addressButton.tap() : addressButton.click());
+      await page.getByText('Не удалось скопировать автоматически.', {exact: false}).waitFor();
+      assert.equal(await page.locator('#copy-value').inputValue(), address);
+      assert.equal(await page.getByRole('button', {name: 'Адрес скопирован', exact: true}).count(), 0);
+    });
+  }
+});

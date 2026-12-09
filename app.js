@@ -1,4 +1,4 @@
-import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText} from './model.js';
+import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy} from './model.js';
 import {isOutdated, sourceLabel} from './source.js';
 import {fetchRelease, selectRelease} from './rollback.js';
 import {readSnapshot, saveSnapshot} from './release-cache.js';
@@ -439,12 +439,14 @@ function renderDetail() {
     : partial ? `<p class="confirmation-note">Подработка — формат занятости. Минимум ${number(role.shift)} ч относится к одному выходу по этой роли.</p>` : '';
   const url = routeUrl(point);
   const hint = addressState(point);
+  const address = copyAddress(point);
   const distance = candidate && point.location.xy ? distanceKm(candidate.xy, point.location.xy) : null;
   const radius = Number($('radius').value);
   const cleanUnits = (value, suffix) => value ? `${value}${/₽|руб|км/iu.test(value) ? '' : suffix}` : UNKNOWN;
   $('detail-content').innerHTML = `
     <h2 id="detail-title">ТТ №${point.id}${point.city ? ` — ${html(point.city)}` : ''}</h2>
-    <p class="detail-address">${icon('pin')}${html(point.address || 'Адрес уточняется')}</p>
+    <div class="detail-address-row"><p class="detail-address">${icon('pin')}<span>${html(address || 'Адрес уточняется')}</span></p>
+      ${address ? `<button type="button" class="button address-copy" data-copy-address aria-live="polite">${icon('copy')}Скопировать адрес</button>` : ''}</div>
     ${distance === null ? '' : `<p class="distance-detail">${number(Math.round(distance * 10) / 10)} км по прямой от выбранного места${radius && distance > radius ? ' · за пределами радиуса' : ''}</p>`}
     ${hint ? `<p class="address-state">${hint}${candidate ? ' · расстояние неизвестно' : ''}</p>` : ''}
     ${point.roles.length > 1 ? `<p class="roles-label">Роли на ТТ</p><div class="role-navigation" role="group" aria-label="Выберите роль">${point.roles.map(item => `<button type="button" data-role="${html(item.id)}" aria-pressed="${item.id === role.id}" class="button"><span>${html(item.title)}</span>${matching.includes(item) ? '' : '<small>Вне фильтров</small>'}</button>`).join('')}</div>` : ''}
@@ -467,25 +469,28 @@ function renderDetail() {
       ${role.scheduleRaw ? `<details class="detail-block"><summary>Исходный график HRM</summary><p>${html(role.scheduleRaw)}</p></details>` : ''}
       <details class="detail-block"><summary>Исходные условия роли в HRM</summary><p>${html(role.conditions || 'Условия не подтверждены')}</p></details>
     </section>
-    <div class="detail-actions"><button type="button" class="button primary" data-copy>${icon('copy')}Скопировать данные ТТ</button>${url ? `<a class="button" href="${html(url)}" target="_blank" rel="noopener noreferrer">${icon('route')}Построить маршрут</a>` : ''}</div>`;
+    <div class="detail-actions"><button type="button" class="button primary" data-copy aria-live="polite">${icon('copy')}Скопировать данные ТТ</button>${url ? `<a class="button" href="${html(url)}" target="_blank" rel="noopener noreferrer">${icon('route')}Построить маршрут</a>` : ''}</div>`;
 }
 
-async function copyPoint(button) {
-  const point = selectedPoint;
-  const role = selectedRole;
-  const value = [
-    `ВкусВилл · ТТ №${point.id}${point.city ? ` — ${point.city}` : ''}`, point.address || 'Адрес требует уточнения', role.title,
-    role.income ? `Ориентир дохода: ${incomeText(role.income)}. Зависит от выполненных заказов.` : null,
-    `График: ${role.schedule.map(item => SCHEDULE[item]).join(', ') || UNKNOWN}.`,
-    `Минимальная смена: ${role.shift === null ? UNKNOWN : `${number(role.shift)} ч.`}`,
-    `Возраст: ${ageText(role.age)}.`,
-    role.conditions.split('\n').filter(line => !/^\s*(?:формат|мин\.?\s+смена)\s*:/iu.test(line)).join('\n'),
-  ].filter(Boolean).join('\n');
+const copyLabels = {
+  address: ['Скопировать адрес', 'Адрес скопирован', 'Адрес для копирования'],
+  details: ['Скопировать данные ТТ', 'Данные скопированы', 'Данные ТТ для кандидата'],
+};
+
+async function copyText(button, value, kind) {
+  const [label, success, fallback] = copyLabels[kind];
+  button.disabled = true;
   try {
     await navigator.clipboard.writeText(value);
-    button.textContent = 'Данные скопированы';
-    setTimeout(() => { if (button.isConnected) button.innerHTML = `${icon('copy')}Скопировать данные ТТ`; }, 2300);
+    button.textContent = success;
+    setTimeout(() => {
+      button.innerHTML = `${icon('copy')}${label}`;
+      button.disabled = false;
+    }, 2300);
   } catch {
+    button.disabled = false;
+    if (!button.isConnected || !$('detail').open) return;
+    $('copy-title').textContent = fallback;
     $('copy-value').value = value;
     $('manual-copy').showModal();
     $('copy-value').select();
@@ -762,8 +767,10 @@ $('detail').addEventListener('click', event => {
     selectedRole = selectedPoint.roles.find(role => role.id === button.dataset.role);
     renderDetail();
     $('detail').querySelector(`[data-role="${selectedRole.id}"]`).focus();
+  } else if (event.target.closest('[data-copy-address]')) {
+    copyText(event.target.closest('[data-copy-address]'), copyAddress(selectedPoint), 'address');
   } else if (event.target.closest('[data-copy]')) {
-    copyPoint(event.target.closest('[data-copy]'));
+    copyText(event.target.closest('[data-copy]'), candidateCopy(selectedPoint, selectedRole), 'details');
   } else if (event.target === $('detail')) {
     const {left, right, top, bottom} = $('detail').getBoundingClientRect();
     if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) $('detail').close();

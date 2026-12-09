@@ -89,3 +89,116 @@ export const ageText = value => {
   if (value.min === 0) return `До ${value.max} лет`;
   return value.max === null ? `От ${value.min} лет` : `${value.min}–${value.max} лет`;
 };
+
+export function copyAddress(point) {
+  const {address, city} = point;
+  const text = address?.trim();
+  if (!meaningful(text)) return '';
+  const cityKey = normalize(city);
+  return cityKey && !(' ' + normalize(text) + ' ').includes(' ' + cityKey + ' ')
+    ? city.trim() + ', ' + text : text;
+}
+
+const notConfirmed = /^(?:[-–—]+|нет данных|н\s*\/\s*д|не (?:указан[оаы]?|подтвержден[оаы]?)|требует уточнения|см\.?\s*график\s*hrm)[.!]?$/iu;
+const nsvNote = /(?<![\p{L}\d])нсв(?![\p{L}\d])/iu;
+const workHours = /^(?:подработка:\s*)?(?:с\s+)?(?:[01]?\d|2[0-3])(?::[0-5]\d)?\s+до\s+(?:(?:[01]?\d|2[0-3])(?::[0-5]\d)?|24:00)$/iu;
+const clockHours = /^(?:подработка:\s*)?(?:[01]?\d|2[0-3]):[0-5]\d\s*[–—-]\s*(?:(?:[01]?\d|2[0-3]):[0-5]\d|24:00)$/iu;
+const structuredHours = value => Boolean(value) && value.split(/\s*[;,·/]\s*/u)
+  .every(part => workHours.test(part) || clockHours.test(part));
+const rotation = /^\d{1,2}\s*\/\s*\d{1,2}(?:\s+(?:в\s+)?(?:день|ночь))?$/iu;
+const dayParts = {day: 'Дневные смены', evening: 'Вечерние смены', night: 'Ночные смены'};
+const meaningful = text => Boolean(text) && !notConfirmed.test(text);
+const withoutJargon = text => text.replace(/фул[\s-]*тайм/giu, 'полная занятость');
+
+function candidateAge(role) {
+  const age = role.age;
+  const listed = age && (age.min || age.max !== null) ? ageText(age) : UNKNOWN;
+  if (role.nsv !== false || age?.min >= 18) return listed;
+  if (age && (age.min > 0 || (age.max !== null && age.max < 18))) {
+    const limit = age.max >= 18 ? ' Верхняя граница по HRM — ' + age.max + ' лет.' : '';
+    return UNKNOWN + '. Кандидатов младше 18 лет не направляют.' + limit;
+  }
+  return ageText({min: 18, max: age?.max ?? null});
+}
+
+export function candidateCopy(point, role) {
+  const formats = [];
+  if (role.schedule.includes('full')) formats.push('Полная занятость');
+  if (role.schedule.includes('part')) formats.push('Подработка');
+  const rawSchedule = role.scheduleRaw.split(/\s*[·;\n]\s*/u);
+  const shifts = role.schedule.map(key => dayParts[key]).filter(Boolean);
+  const rotations = rawSchedule.filter(value => rotation.test(value))
+    .map(value => value.replace(/\s*\/\s*/u, '/'));
+  const clocks = new Map();
+  const notes = new Set();
+  const extras = [];
+  const shift = role.shift === null ? UNKNOWN : number(role.shift) + ' ч';
+  const age = candidateAge(role);
+  const addHours = value => {
+    const time = value.match(/\d{1,2}(?::\d{2})?/gu).map(part => {
+      const [hour, minute = '00'] = part.split(':');
+      return hour.padStart(2, '0') + ':' + minute;
+    });
+    const label = /^подработка:/iu.test(value) ? 'Подработка: ' : '';
+    const interval = label + time.join('–');
+    clocks.set(interval, interval);
+  };
+
+  for (const raw of role.conditions.split(/\r?\n/u)) {
+    const line = withoutJargon(raw.replace(/^\s*⚠\uFE0F?\s*/u, '').trim());
+    if (!meaningful(line)) continue;
+    const field = /^([\p{L}.\s]+):\s*(.*)$/u.exec(line);
+    const label = normalize(field?.[1]);
+    const value = (field?.[2] ?? line).trim();
+    if (!meaningful(value)) continue;
+    if (['мин смена', 'минимальная смена'].includes(label)) {
+      const hours = /^(\d+(?:[,.]\d+)?)\s*ч(?:\.|ас(?:а|ов)?)?$/iu.exec(value);
+      if (hours && Number(hours[1].replace(',', '.')) === role.shift) continue;
+    }
+    const repeatedMinimum = /^кандидатов на смены короче (\d+) часов не направляем[.!]?$/iu.exec(value);
+    if (repeatedMinimum && Number(repeatedMinimum[1]) === role.shift) continue;
+    if (label === 'возраст' && (normalize(value) === normalize(ageText(role.age)) ||
+        (role.age?.max === null && value === role.age.min + '+') || age.startsWith(UNKNOWN + '.'))) continue;
+    if (label === 'формат' || label === 'формат занятости') {
+      const words = normalize(value);
+      if (words === normalize(formats.join(' ')) || words === normalize(formats.toReversed().join(' '))) continue;
+      if (!formats.length) {
+        formats.push(value.charAt(0).toUpperCase() + value.slice(1));
+        continue;
+      }
+    }
+    const hoursField = label === 'часы' || label === 'часы работы';
+    if (hoursField && structuredHours(value)) {
+      for (const part of value.split(/\s*[;,·/]\s*/u)) addHours(part);
+      continue;
+    }
+    if (nsvNote.test(label)) continue;
+    const remaining = value.split(/\s*[;·]\s*/u).filter(part => {
+      const key = normalize(part);
+      if (!meaningful(part) || nsvNote.test(part) || !key || notes.has(key)) return false;
+      notes.add(key);
+      return true;
+    });
+    if (remaining.length) {
+      const plain = !label || label === 'прочее';
+      const prefix = hoursField ? 'Комментарий о выходах: ' : plain ? '' : field[1].trim() + ': ';
+      extras.push(prefix + remaining.join('; '));
+    }
+  }
+
+  if (!clocks.size) {
+    rawSchedule.filter(structuredHours).flatMap(value => value.split(/\s*[;,·/]\s*/u)).forEach(addHours);
+  }
+  const schedule = [...new Set([...shifts, ...rotations])].join(', ') || UNKNOWN;
+  const hours = [...clocks.values()].join('; ') || UNKNOWN;
+  return [
+    'ВкусВилл · ТТ №' + point.id, copyAddress(point) || 'Адрес требует уточнения', role.title,
+    'Формат занятости: ' + (formats.join(', ') || UNKNOWN),
+    'График: ' + schedule,
+    'Часы работы: ' + hours,
+    'Минимальная смена: ' + shift,
+    'Возраст: ' + age,
+    ...(role.income ? ['Ориентир дохода: ' + incomeText(role.income) + '. Зависит от выполненных заказов.'] : []),
+    ...extras,
+  ].join('\n');
+}
