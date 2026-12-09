@@ -1,7 +1,9 @@
-export function setupLookup({input, options, status, lookup, onSelect, min = 3, debounce = 650, empty = 'Ничего не найдено', unavailable = 'Поиск временно недоступен. Повторите запрос.'}) {
+export function setupLookup({input, options, status, lookup, onSelect, min = 3, debounce = 650, timeout = 7000,
+  empty = 'Ничего не найдено', unavailable = 'Поиск временно недоступен. Повторите запрос.'}) {
   let suggestions = [];
   let active = -1;
-  let timer, controller;
+  let timer, deadline, controller, pending;
+  let composing = false;
 
   function message(text) {
     status.textContent = text;
@@ -10,8 +12,10 @@ export function setupLookup({input, options, status, lookup, onSelect, min = 3, 
 
   function close() {
     clearTimeout(timer);
+    clearTimeout(deadline);
     controller?.abort();
     controller = null;
+    pending = null;
     suggestions = [];
     active = -1;
     options.hidden = true;
@@ -48,31 +52,42 @@ export function setupLookup({input, options, status, lookup, onSelect, min = 3, 
   }
 
   function queue() {
-    close();
     const value = input.value.trim();
-    if (value.length < min) return;
+    if (value === pending) return;
+    close();
+    if (composing || value.length < min) return;
+    pending = value;
     timer = setTimeout(async () => {
       const request = new AbortController();
       controller = request;
-      let timedOut = false;
-      const timeout = setTimeout(() => { timedOut = true; request.abort(); }, 9000);
+      deadline = setTimeout(() => {
+        request.abort();
+        controller = null;
+        pending = null;
+        message(unavailable);
+      }, timeout);
       message('Ищем…');
       try {
         const items = await lookup(value, request.signal);
-        if (!request.signal.aborted) show(items);
-        else if (timedOut && controller === request) message(unavailable);
-      } catch (error) {
-        if (!request.signal.aborted || timedOut && controller === request) {
-          message(error instanceof TypeError || error instanceof SyntaxError || timedOut ? unavailable : error.message);
+        if (controller === request) show(items);
+      } catch {
+        if (controller === request) message(unavailable);
+      } finally {
+        if (controller === request) {
+          clearTimeout(deadline);
+          controller = null;
+          pending = null;
         }
-      } finally { clearTimeout(timeout); }
+      }
     }, debounce);
   }
 
+  input.addEventListener('compositionstart', () => { composing = true; close(); });
+  input.addEventListener('compositionend', () => { composing = false; queue(); });
   input.addEventListener('input', queue);
   input.addEventListener('blur', close);
   input.addEventListener('keydown', event => {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || event.isComposing || composing) return;
     if (event.key === 'Escape') { close(); return; }
     if (event.key === 'Enter') {
       event.preventDefault();

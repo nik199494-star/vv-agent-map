@@ -10,7 +10,7 @@ import {assertFreshEnough, validateSnapshot} from '../source.js';
 const site = 'https://nik199494-star.github.io/vv-agent-map/';
 const optional = new Set(['.nojekyll', 'publication.json', 'rollback.json', 'rollback.js', 'release-cache.js']);
 const names = assets;
-export const releaseClientFiles = ['app.js', 'index.html', 'model.js', 'styles.css'];
+export const releaseClientFiles = ['app.js', 'index.html', 'lookup.js', 'model.js', 'nearby.js', 'styles.css'];
 const hash = /^[a-f0-9]{64}$/;
 const transientCodes = new Set([
   'AbortError', 'TimeoutError', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE',

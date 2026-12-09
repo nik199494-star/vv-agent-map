@@ -1,7 +1,115 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {findPoints} from '../model.js';
-import {distanceKm, nearbyPoints} from '../nearby.js';
+import {candidateQuery, createCandidateSearch, distanceKm, geoapifyRequest, geoapifySuggestions, nearbyPoints} from '../nearby.js';
+
+const feature = (properties, coordinates = [37.6, 55.8]) => ({
+  properties: {country_code: 'ru', city: 'Москва', ...properties}, geometry: {coordinates},
+});
+
+test('Geoapify distinguishes houses, streets, approximate city names and metro stops', () => {
+  const city = feature({name: 'Москва', result_type: 'city'});
+  const house = feature({street: 'улица Коровий Вал', housenumber: '1А с2', result_type: 'building'});
+  const wrongHouse = feature({street: 'улица Коровий Вал', housenumber: '1 с2', result_type: 'building'});
+  const square = feature({name: 'Красная площадь', result_type: 'street'});
+  const bus = feature({name: 'Метро «Щёлковская»', result_type: 'amenity', category: 'public_transport.bus'});
+  const entrance = feature({name: 'Щёлковская', result_type: 'amenity', category: 'public_transport.subway.entrance'});
+  assert.deepEqual(geoapifySuggestions([wrongHouse, city, house], 'Москва, Коровий Вал, 1А, строение 2'),
+    [{label: 'улица Коровий Вал, 1А с2', kind: 'Дом', area: 'Москва', xy: [55.8, 37.6]}]);
+  assert.deepEqual(geoapifySuggestions([city, square], 'Москва, Красная площадь').map(item => item.kind), ['Площадь · ориентир']);
+  assert.equal(geoapifySuggestions([city], 'Москва')[0].kind, 'Город · приблизительное место');
+  assert.deepEqual(geoapifySuggestions([bus, entrance, city], 'Москва, метро Щёлковская').map(item => item.kind),
+    ['Вход в метро', 'Остановка у метро · ориентир']);
+  assert.deepEqual(geoapifySuggestions([city], 'Москва, неизвестный адрес'), []);
+  assert.deepEqual(geoapifySuggestions([feature({name: 'Москва', result_type: 'city'}, [null, 55])], 'Москва'), []);
+});
+
+test('Geoapify request compactly formats building parts and strips apartment details', () => {
+  assert.deepEqual(geoapifyRequest('Санкт-Петербург, Комендантский проспект, д. 60, корпус 3'),
+    {method: 'search', text: 'Санкт-Петербург, Комендантский проспект 60 к3'});
+  assert.deepEqual(geoapifyRequest('Москва, Коровий Вал, 1А, стр. 2'),
+    {method: 'search', text: 'Москва, Коровий Вал 1А с2'});
+  assert.equal(candidateQuery('Астрахань, Кирова, 1, кв. 8'), 'Астрахань, Кирова, 1');
+  assert.equal(candidateQuery('Тула, Ленина, 85 подъезд №2'), 'Тула, Ленина, 85');
+});
+
+test('Geoapify caches repeated input per tab, expires it and stops traffic on HTTP 429', async () => {
+  let time = 100;
+  const calls = [];
+  const address = 'Астрахань, улица Кирова, 1';
+  const result = feature({city: 'Астрахань', street: 'улица Кирова', housenumber: '1', result_type: 'building'});
+  const search = createCandidateSearch('browser-key', {now: () => time, fetcher: async (target, options) => {
+    const url = new URL(target);
+    calls.push(url.searchParams.get('text'));
+    assert.equal(url.origin, 'https://api.geoapify.com');
+    assert.equal(url.searchParams.get('filter'), 'countrycode:ru');
+    assert.equal(url.searchParams.get('lang'), 'ru');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.referrerPolicy, 'strict-origin-when-cross-origin');
+    if (url.searchParams.get('text') === 'Ступино') return new Response(null, {status: 429, headers:{'Retry-After':'60'}});
+    return Response.json({features: url.searchParams.get('text') === address ? [result] : []});
+  }});
+  assert.deepEqual(await search(address), await search(address + ', квартира 21'));
+  assert.deepEqual(await search('Ногинск'), []);
+  assert.deepEqual(await search('Ногинск'), []);
+  assert.deepEqual(calls, [address, 'Ногинск']);
+  await assert.rejects(search('Ступино'));
+  await assert.rejects(search('Тула'));
+  assert.equal(calls.length, 3);
+  assert.equal((await search(address)).length, 1);
+  time += 60_001;
+  await search('Ногинск');
+  assert.equal(calls.length, 4);
+  time += 240_001;
+  await search(address);
+  assert.equal(calls.length, 5);
+});
+
+test('Geoapify never caches cancelled work, HTTP errors or malformed data', async () => {
+  const responses = [
+    Response.json({features: []}), new Response(null,{status:503}), Response.json({error: 'provider message'}),
+    Response.json({features: []}),
+  ];
+  const aborter = new AbortController();
+  let call = 0;
+  const search = createCandidateSearch('browser-key', {fetcher: async (_, {signal}) => {
+    if (call === 0) { assert.equal(signal, aborter.signal); aborter.abort(); }
+    return responses[call++];
+  }});
+  const input = 'Ногинск';
+  await assert.rejects(search(input, aborter.signal), {name:'AbortError'});
+  await assert.rejects(search(input), /Поиск адресов недоступен/);
+  await assert.rejects(search(input), /Поиск адресов недоступен/);
+  assert.deepEqual(await search(input), []);
+  assert.equal(call, 4);
+});
+
+test('Geoapify tries the compact spelling once when autocomplete cannot confirm the specified building', async () => {
+  const exact = feature({street:'Комендантский проспект', housenumber:'60 к3', result_type:'building'});
+  const calls = [];
+  const search = createCandidateSearch('browser-key', {fetcher: async target => {
+    const url = new URL(target);
+    calls.push([url.pathname.split('/').at(-1), url.searchParams.get('text')]);
+    return Response.json({features: calls.length > 1 ? [exact] : []});
+  }});
+  const address = 'Санкт-Петербург, Комендантский проспект, 60, корпус 3';
+  assert.equal((await search(address))[0].label, 'Комендантский проспект, 60 к3');
+  await search(address);
+  assert.deepEqual(calls, [
+    ['autocomplete', address], ['search', 'Санкт-Петербург, Комендантский проспект 60 к3'],
+  ]);
+});
+
+test('Geoapify rejects matches from another city when the query specifies a city in demand', async () => {
+  const search = createCandidateSearch('browser-key', {
+    cities: () => ['Ступино'],
+    fetcher: async () => Response.json({
+      features: [feature({city:'Красноуральск', name:'Дворец культуры Металлург', result_type:'amenity'})],
+    }),
+  });
+  assert.deepEqual(await search('Ступино, дворец культуры Металлург'), []);
+  assert.deepEqual(await search('Ногинск, площадь Победы'), []);
+});
 
 test('nearby search uses inclusive distances and preserves the ordinary list when the address is cleared', () => {
   const origin = [55, 37];

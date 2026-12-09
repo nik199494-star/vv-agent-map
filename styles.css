@@ -64,6 +64,8 @@ input::placeholder { opacity: 1; color: var(--muted); }
 .clear-candidate.icon-button { min-width: 44px; min-height: 44px; border: 0; color: var(--green); }
 .start-hint { margin-top: 6px; color: var(--muted); font-size: 13px; }
 .lookup-privacy { margin-top: 4px; color: var(--muted); font-size: 11px; }
+.candidate-selection { margin-top: 6px; color: var(--muted); font-size: 12px; }
+.candidate-selection:empty { display: none; }
 .lookup-options, .lookup-status { position: absolute; z-index: 620; top: 100%; left: 0; right: 0; margin: 4px 0 0; padding: 6px; list-style: none; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 7px 24px #193e2924; }
 .lookup-options { max-height: 270px; overflow: auto; }
 .lookup-options li { display: grid; gap: 2px; padding: 8px 9px; border-radius: 6px; color: var(--text); cursor: pointer; font-size: 13px; }

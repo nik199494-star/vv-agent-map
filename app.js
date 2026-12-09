@@ -1,10 +1,10 @@
-import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy} from './model.js?v=20261209-detail-header';
+import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy} from './model.js?v=20261209-geoapify';
 import {isOutdated, sourceLabel} from './source.js';
 import {fetchRelease, selectRelease} from './rollback.js';
 import {readSnapshot, saveSnapshot} from './release-cache.js';
 import {attachLocations, findCityCenter, locationReasons} from './locations.js';
-import {distanceKm, nearbyPoints, searchCandidate} from './nearby.js';
-import {setupLookup} from './lookup.js?v=20261208-search';
+import {distanceKm, nearbyPoints, createCandidateSearch} from './nearby.js?v=20261209-geoapify';
+import {setupLookup} from './lookup.js?v=20261209-geoapify';
 
 const $ = id => document.getElementById(id);
 const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -681,9 +681,12 @@ function selectCandidate(item) {
   render(true);
 }
 
+const geoapifyKey = document.querySelector('meta[name="vv-geoapify-key"]')?.content.trim();
 const closeCandidateLookup = setupLookup({input: $('candidate-search'), options: $('candidate-options'), status: $('candidate-status'),
-  lookup: searchCandidate, onSelect: selectCandidate, empty: 'Адрес не найден. Уточните город или название улицы.',
-  unavailable: 'Сервис поиска адресов не отвечает. Нажмите «Указать место на карте» — подбор ТТ продолжит работать.'});
+  lookup: createCandidateSearch(geoapifyKey, {cities: () => data.cities}), onSelect: selectCandidate,
+  empty: 'Адрес не найден. Уточните город, улицу или номер дома.',
+  unavailable: geoapifyKey ? 'Сервис поиска адресов недоступен. Можно повторить запрос или указать место на карте.'
+    : 'Поиск по адресу пока не подключён. Можно указать место на карте.'});
 const closeStoreLookup = setupLookup({input: $('search'), options: $('store-options'), status: $('store-status'), debounce: 120, min: 2,
   lookup(value) {
     const terms = normalize(value).split(' ').filter(term => term && term !== 'тт');

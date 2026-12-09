@@ -168,14 +168,20 @@ test('combined checkout requires the approved client and preserves the original 
   const input = {...withPassport(f, {geo, digest: sha256(signature)}), points};
   const clientCommit = 'a'.repeat(40);
   const earlierStyles = '/* previous client stylesheet */';
-  const fetcher = url => new URL(url).pathname.endsWith('/styles.css') ? new Response(earlierStyles) : f.fetcher(url);
+  const earlierLookup = '/* previous suggestions controller */';
+  const earlierNearby = '/* previous geocoding service */';
+  const previousClient = {'styles.css': earlierStyles, 'lookup.js': earlierLookup, 'nearby.js': earlierNearby};
+  const fetcher = url => {
+    const name = new URL(url).pathname.split('/').at(-1);
+    return Object.hasOwn(previousClient, name) ? new Response(previousClient[name]) : f.fetcher(url);
+  };
   const combined = await f.run('combined', {request, input: () => input, fetcher, clientCommit});
   assert.deepEqual(combined.client, {mode: 'checkout', commit: clientCommit, corrected4743Roles: 2});
-  assert.ok(combined.changedFiles.includes('styles.css'));
+  for (const name of Object.keys(previousClient)) assert.ok(combined.changedFiles.includes(name));
   const folder = join(f.parent, 'combined');
   const release = await readStoredBaseline(join(folder, 'release'), f.now.getTime());
   const previous = await readStoredBaseline(join(folder, 'previous'), f.now.getTime());
-  assert.equal(previous.files['styles.css'].toString(), earlierStyles);
+  for (const [name, expected] of Object.entries(previousClient)) assert.equal(previous.files[name].toString(), expected);
   for (const name of releaseClientFiles) {
     const compiled = await readFile(new URL('../' + name, import.meta.url));
     assert.equal(release.manifest[name], sha256(compiled), name);

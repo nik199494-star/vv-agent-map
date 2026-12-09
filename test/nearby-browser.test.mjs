@@ -14,8 +14,9 @@ const skip = (!playwrightPath || !chromePath) && 'Requires Playwright Core and a
 const origin = 'http://127.0.0.1:38165';
 const mimeTypes = {html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml'};
 const viewports = [{width: 1440, height: 900}, {width: 1280, height: 800}, {width: 390, height: 844}, {width: 320, height: 700}];
+const geocoder = 'https://api.geoapify.com/v1/geocode/**';
 const station = {
-  properties: {countrycode: 'RU', name: 'Станция проверки', city: 'Москва', osm_key: 'railway', osm_value: 'station'},
+  properties: {country_code: 'ru', name: 'Станция проверки', city: 'Москва', result_type: 'amenity', category: 'public_transport.subway.entrance'},
   geometry: {coordinates: [37, 55]},
 };
 
@@ -69,7 +70,7 @@ async function mapTestData(stores, coordinateRows, cityCenters) {
 
 async function openMap(page, stores = points, coordinateRows = coordinates, {selectCandidate = true, cityCenters} = {}) {
   const {data, publish} = await mapTestData(stores, coordinateRows, cityCenters);
-  await page.route('https://photon.komoot.io/api/**', route => route.fulfill({
+  await page.route(geocoder, route => route.fulfill({
     headers: {'access-control-allow-origin': '*'}, json: {features: [station]},
   }));
   await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({contentType: 'image/png',
@@ -78,8 +79,9 @@ async function openMap(page, stores = points, coordinateRows = coordinates, {sel
     const asset = new URL(route.request().url()).pathname.slice(1) || 'index.html';
     if (!assets.includes(asset)) return route.fulfill({status: 404});
     if (Object.hasOwn(data, asset)) return route.fulfill({body: data[asset], contentType: 'application/json'});
+    const body = await readFile(new URL(`../${asset}`, import.meta.url));
     return route.fulfill({
-      body: await readFile(new URL(`../${asset}`, import.meta.url)),
+      body: asset === 'index.html' ? body.toString().replace('name="vv-geoapify-key" content=""', 'name="vv-geoapify-key" content="fixture"') : body,
       contentType: mimeTypes[asset.split('.').pop()] || 'application/json',
     });
   });
@@ -405,11 +407,11 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
       try {
         const errors = []; page.on('pageerror', error => errors.push(error.message));
         await openMap(page, points, coordinates, {selectCandidate: false, cityCenters: {'москва': [55, 37]}});
-        await page.unroute('https://photon.komoot.io/api/**');
+        await page.unroute(geocoder);
         let attempts = 0;
-        await page.route('https://photon.komoot.io/api/**', route => { attempts++; return route.abort(); });
+        await page.route(geocoder, route => { attempts++; return route.abort(); });
         await page.locator('#candidate-search').fill('Москва Арбатская');
-        await page.getByText('Сервис поиска адресов не отвечает.', {exact: false}).waitFor();
+        await page.getByText('Сервис поиска адресов недоступен.', {exact: false}).waitFor();
         assert.equal(attempts, 1);
         await page.locator('#pick-candidate').click();
         assert.equal(await page.locator('#candidate-picker').isVisible(), true);
@@ -431,10 +433,10 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
         await assertGroups(page, ['101', '107', '102'], ['105', '106', '108', '104'], 160);
         await page.locator('#clear-candidate').click();
         await page.locator('#candidate-search').fill('Москва Арбатская');
-        await page.getByText('Сервис поиска адресов не отвечает.', {exact: false}).waitFor();
+        await page.getByText('Сервис поиска адресов недоступен.', {exact: false}).waitFor();
         assert.equal(attempts, 2);
-        await page.unroute('https://photon.komoot.io/api/**');
-        await page.route('https://photon.komoot.io/api/**', route => { attempts++; return route.fulfill({json: {features: [station]}}); });
+        await page.unroute(geocoder);
+        await page.route(geocoder, route => { attempts++; return route.fulfill({json: {features: [station]}}); });
         await page.locator('#candidate-search').press('Enter');
         await page.getByRole('option', {name: /Станция проверки/}).click();
         assert.equal(attempts, 3);
@@ -442,6 +444,67 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
         assert.deepEqual(errors, []);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       } finally { await page.close(); }
+    });
+  }
+});
+
+test('Chromium: candidate search cancels stale work, caches misses, and preserves selection after failures', {skip, timeout: 45_000}, async t => {
+  const {chromium} = await import(pathToFileURL(playwrightPath));
+  const browser = await chromium.launch({executablePath: chromePath});
+  t.after(() => browser.close());
+  for (const viewport of [viewports[0], viewports[2]]) {
+    await t.test(viewport.width + ' px', async t => {
+      const mobile = viewport.width < 760;
+      const page = await browser.newPage({viewport, isMobile: mobile, hasTouch: mobile});
+      t.after(() => page.close());
+      await openMap(page);
+      const search = page.locator('#candidate-search');
+      const selected = await content(page, '#candidate-label');
+      await page.unroute(geocoder);
+      const requests = [];
+      let releaseStalled;
+      let markStarted;
+      const late = new Promise(resolve => { releaseStalled = resolve; });
+      const started = new Promise(resolve => { markStarted = resolve; });
+      t.after(releaseStalled);
+      await page.route(geocoder, async route => {
+        const query = new URL(route.request().url()).searchParams.get('text');
+        requests.push(query);
+        if (query === 'Ногинск, устаревший запрос' || query === 'Запрос с тайм-аутом') {
+          markStarted();
+          await late;
+          await route.fulfill({json: {features: [station]}}).catch(() => {});
+          return;
+        }
+        if (query === 'Сбой сервиса') return route.fulfill({status: 503});
+        return route.fulfill({json: {features: []}});
+      });
+      await search.fill('Ног');
+      await search.fill('Ногинск');
+      await search.fill('Ногинск, устаревший запрос');
+      await page.getByText('Ищем…', {exact: true}).waitFor();
+      await started;
+      assert.deepEqual(requests, ['Ногинск, устаревший запрос']);
+      const failed = page.waitForEvent('requestfailed', {predicate: request =>
+        new URL(request.url()).searchParams.get('text') === 'Ногинск, устаревший запрос'});
+      await search.fill('Ногинск, неизвестная улица');
+      await failed;
+      await search.press('Enter');
+      await page.getByText('Адрес не найден.', {exact: false}).waitFor();
+      assert.deepEqual(requests, ['Ногинск, устаревший запрос', 'Ногинск, неизвестная улица']);
+      await search.press('Enter');
+      await page.getByText('Адрес не найден.', {exact: false}).waitFor();
+      assert.equal(requests.length, 2);
+      assert.equal(await content(page, '#candidate-label'), selected);
+      await search.fill('Сбой сервиса');
+      await page.getByText('Сервис поиска адресов недоступен.', {exact: false}).waitFor();
+      assert.equal(await content(page, '#candidate-label'), selected);
+      await search.fill('Запрос с тайм-аутом');
+      await page.getByText('Сервис поиска адресов недоступен.', {exact: false}).waitFor();
+      releaseStalled();
+      assert.equal(await content(page, '#candidate-label'), selected);
+      assert.equal(await page.locator('#candidate-options').isVisible(), false);
+      await assertGroups(page, ['101', '107', '102'], ['105', '106', '108', '104'], 160);
     });
   }
 });
@@ -579,6 +642,9 @@ test('Chromium: a previously opened map loads matching app, model and styles wit
   assert.notEqual(version, '20261208-search');
   assert.ok(html.includes('href="./styles.css?v=' + version + '"'));
   assert.ok(files['app.js'].toString().includes("from './model.js?v=" + version + "';"));
+  for (const name of ['nearby.js', 'lookup.js']) {
+    assert.ok(files['app.js'].toString().includes(`from './${name}?v=${version}';`));
+  }
 
   const previousHtml = html.replaceAll('?v=' + version, '?v=20261208-search');
   const legacyModel = files['model.js'].toString().split('\nexport function copyAddress(')[0];
