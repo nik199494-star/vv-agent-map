@@ -13,10 +13,10 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./leaflet.css">
   <link rel="stylesheet" href="./MarkerCluster.css">
-  <link rel="stylesheet" href="./styles.css?v=20261210-superfocus">
+  <link rel="stylesheet" href="./styles.css?v=20261210-search-toolbar">
   <script defer src="./leaflet.js"></script>
   <script defer src="./leaflet.markercluster.js"></script>
-  <script type="module" src="./app.js?v=20261210-superfocus"></script>
+  <script type="module" src="./app.js?v=20261210-search-toolbar"></script>
 </head>
 <body>
   <header class="topbar">
@@ -35,7 +35,7 @@
         <label for="candidate-search">Адрес кандидата</label>
         <div class="global-search">
           <span data-icon="pin"></span>
-          <input id="candidate-search" type="search" role="combobox" aria-autocomplete="list" aria-controls="candidate-options" aria-expanded="false" aria-describedby="candidate-privacy" autocomplete="off" spellcheck="false" placeholder="Город, улица или метро">
+          <input id="candidate-search" type="search" role="combobox" aria-autocomplete="list" aria-controls="candidate-options" aria-expanded="false" autocomplete="off" spellcheck="false" placeholder="Город, улица или метро">
           <button class="icon-button clear-candidate" id="clear-candidate" type="button" aria-label="Сбросить адрес" hidden><span data-icon="close"></span></button>
         </div>
         <ul id="candidate-options" class="lookup-options" role="listbox" aria-label="Подсказки адреса кандидата" hidden></ul>
@@ -44,11 +44,10 @@
       <div class="search-actions">
         <button class="button" id="open-filters" type="button" aria-haspopup="dialog" aria-controls="filter-panel"><span data-icon="filter"></span>Фильтры<span id="filter-count" hidden></span></button>
         <button class="button" id="open-store-lookup" type="button" aria-haspopup="dialog" aria-controls="store-lookup"><span data-icon="search"></span>Найти конкретную ТТ</button>
+        <button class="button" id="pick-candidate" type="button" aria-controls="candidate-picker" hidden><span data-icon="pin" aria-hidden="true"></span>Указать место на карте</button>
       </div>
     </section>
     <p class="start-hint" id="start-hint">Укажите адрес кандидата, чтобы найти ближайшие ТТ.</p>
-    <button class="text-button" id="pick-candidate" type="button" hidden>Указать место на карте</button>
-    <p class="lookup-privacy" id="candidate-privacy">Запрос передаётся в <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a> (данные <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>). Достаточно улицы или метро. Не вводите номер квартиры и личные данные.</p>
     <p class="candidate-selection" id="candidate-label" role="status"></p>
     <div class="focus-tools">
       <button class="button focus-toggle" id="focus-only" type="button" aria-pressed="false"><span aria-hidden="true">★</span> Только суперфокусы <strong id="focus-count">—</strong></button>
@@ -66,16 +65,12 @@
       <div id="nearby-panel" class="nearby-panel" hidden>
         <label class="nearby-radius" for="radius">Радиус по прямой <select id="radius"><option value="1">1 км</option><option value="3">3 км</option><option value="5" selected>5 км</option><option value="10">10 км</option><option value="15">15 км</option><option value="">Без ограничения</option></select></label>
       </div>
-    </section>
-    <div class="notice" id="source-notice" role="status" hidden></div>
-
-    <div class="workspace-head">
-      <h2 id="view-title">Каталог ТТ</h2>
       <div class="view-switch" role="group" aria-label="Вид результатов">
         <button class="button" id="map-view" type="button" aria-pressed="true">Карта</button>
         <button class="button" id="list-view" type="button" aria-pressed="false">Список</button>
       </div>
-    </div>
+    </section>
+    <div class="notice" id="source-notice" role="status" hidden></div>
     <section class="candidate-picker" id="candidate-picker" aria-label="Выбор места кандидата" hidden>
       <p id="picker-help">Выберите город, приблизьте карту и совместите перекрестие с нужным местом. Можно нажать на карту или передвинуть её.</p>
       <div class="picker-actions">

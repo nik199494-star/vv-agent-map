@@ -1,10 +1,10 @@
-import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy, focusDay, withActiveFocus, hasFocus, focusedRole, focusFirst} from './model.js?v=20261210-superfocus';
+import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy, focusDay, withActiveFocus, hasFocus, focusedRole, focusFirst} from './model.js?v=20261210-search-toolbar';
 import {isOutdated, sourceLabel} from './source.js';
 import {fetchRelease, selectRelease} from './rollback.js';
 import {readSnapshot, saveSnapshot} from './release-cache.js';
 import {attachLocations, findCityCenter, locationReasons} from './locations.js';
-import {distanceKm, nearbyPoints, createCandidateSearch} from './nearby.js?v=20261210-superfocus';
-import {setupLookup} from './lookup.js?v=20261210-superfocus';
+import {distanceKm, nearbyPoints, createCandidateSearch} from './nearby.js?v=20261210-search-toolbar';
+import {setupLookup} from './lookup.js?v=20261210-search-toolbar';
 
 const $ = id => document.getElementById(id);
 const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -218,7 +218,6 @@ function renderMetrics(filters) {
   $('total').textContent = data.sourceDate ? number(need) : '—';
   const mapped = filtered.filter(point => point.location.xy).length;
   const without = filtered.length - mapped;
-  $('view-title').textContent = candidate ? 'Подбор по адресу' : 'Каталог ТТ';
   $('results-title').textContent = candidate ? 'Список ТТ' : 'ТТ с открытой потребностью';
   $('start-hint').hidden = isNearbySearch;
   const empty = data.status === 'loading' ? 'Загрузка…' : 'Временно недоступно';
@@ -710,6 +709,10 @@ const closeCandidateLookup = setupLookup({input: $('candidate-search'), options:
   empty: 'Адрес не найден. Уточните город, улицу или номер дома.',
   unavailable: geoapifyKey ? 'Сервис поиска адресов недоступен. Можно повторить запрос или указать место на карте.'
     : 'Поиск по адресу пока не подключён. Можно указать место на карте.'});
+document.querySelector('.search-actions').addEventListener('pointerdown', event => {
+  // Keep the mobile toolbar in place until the button receives its click.
+  if (mobile.matches && document.activeElement === $('candidate-search') && event.target.closest('button')) event.preventDefault();
+});
 const closeStoreLookup = setupLookup({input: $('search'), options: $('store-options'), status: $('store-status'), debounce: 120, min: 2,
   lookup(value) {
     const terms = normalize(value).split(' ').filter(term => term && term !== 'тт');

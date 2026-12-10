@@ -401,12 +401,26 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
   const {chromium} = await import(pathToFileURL(playwrightPath));
   const browser = await chromium.launch({executablePath: chromePath});
   t.after(() => browser.close());
-  for (const viewport of viewports) {
+  for (const viewport of [...viewports, {width: 360, height: 800}]) {
     await t.test(`${viewport.width}×${viewport.height}`, async () => {
-      const page = await browser.newPage({viewport});
+      const mobile = viewport.width < 760;
+      const page = await browser.newPage({viewport, isMobile: mobile, hasTouch: mobile});
       try {
         const errors = []; page.on('pageerror', error => errors.push(error.message));
         await openMap(page, points, coordinates, {selectCandidate: false, cityCenters: {'москва': [55, 37]}});
+        const actions = page.locator('.search-actions');
+        const buttons = await actions.getByRole('button').evaluateAll(items => items.map(button => ({
+          id: button.id, ...button.getBoundingClientRect().toJSON(),
+        })));
+        assert.deepEqual(buttons.map(button => button.id), ['open-filters', 'open-store-lookup', 'pick-candidate']);
+        assert.ok(buttons.every(button => button.height === buttons[0].height && button.height >= 44 && button.right <= viewport.width));
+        if (mobile) {
+          assert.ok(buttons[2].top >= buttons[1].bottom);
+        } else {
+          assert.ok(buttons.every(button => button.top === buttons[0].top));
+          assert.ok(buttons[2].left > buttons[1].right);
+        }
+        assert.equal(await page.getByRole('heading', {name: 'Каталог ТТ'}).count(), 0);
         await page.unroute(geocoder);
         let attempts = 0;
         await page.route(geocoder, route => { attempts++; return route.abort(); });
@@ -438,7 +452,13 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
         await page.unroute(geocoder);
         await page.route(geocoder, route => { attempts++; return route.fulfill({json: {features: [station]}}); });
         await page.locator('#candidate-search').press('Enter');
-        await page.getByRole('option', {name: /Станция проверки/}).click();
+        const option = page.getByRole('option', {name: /Станция проверки/});
+        await option.waitFor();
+        const optionsBox = await page.locator('#candidate-options').boundingBox();
+        const actionsBox = await actions.boundingBox();
+        assert.ok(mobile ? optionsBox.y + optionsBox.height <= actionsBox.y : optionsBox.x + optionsBox.width <= actionsBox.x);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await option.click();
         assert.equal(attempts, 3);
         await assertGroups(page, ['101', '107', '102'], ['105', '106', '108', '104'], 160);
         assert.deepEqual(errors, []);
