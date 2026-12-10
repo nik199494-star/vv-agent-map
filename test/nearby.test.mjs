@@ -111,6 +111,48 @@ test('Geoapify rejects matches from another city when the query specifies a city
   assert.deepEqual(await search('Ногинск, площадь Победы'), []);
 });
 
+test('Geoapify checks subway categories for a specified city before falling back to ordinary suggestions', async () => {
+  const calls = [];
+  const stop = feature({name: 'Щёлковская', result_type: 'amenity', category:'public_transport.bus'});
+  const station = feature({name:'Киевская', categories:['public_transport','public_transport.subway']});
+  const unrelated = feature({city:'Самара', name:'Киевская', categories:['public_transport.subway']});
+  const search = createCandidateSearch('browser-key', {
+    cities: () => ['Москва','Казань'],
+    cityCenter: () => [55.75,37.62],
+    fetcher: async target => {
+      const {pathname,searchParams} = new URL(target);
+      calls.push([pathname,searchParams.get('name') ?? searchParams.get('text')]);
+      if (pathname === '/v2/places') {
+        assert.equal(searchParams.get('filter'), 'circle:37.62,55.75,35000');
+        return Response.json({features:searchParams.get('name')==='Киевская' ? [unrelated, station] : []});
+      }
+      return Response.json({features:[{...stop,properties:{...stop.properties,name:'Метро «Щёлковская»'}}]});
+    },
+  });
+  assert.deepEqual((await search('Москва, метро Киевская')).map(item=>[item.label,item.kind]), [['Киевская','Метро']]);
+  assert.deepEqual((await search('метро «Киевская» Москва')).map(item=>[item.label,item.kind]), [['Киевская','Метро']]);
+  assert.equal((await search('Москва, метро Щёлковская'))[0].kind,'Остановка у метро · ориентир');
+  assert.deepEqual(calls, [
+    ['/v2/places','Киевская'],['/v2/places','Киевская'],['/v2/places','Щёлковская'],['/v1/geocode/autocomplete','Москва, метро Щёлковская'],
+  ]);
+});
+
+test('Geoapify resolves exact streets and squares with full search after empty suggestions', async () => {
+  const calls = [];
+  const search = createCandidateSearch('browser-key', {
+    cities: () => ['Ступино'],
+    fetcher: async target => {
+      const {pathname} = new URL(target);
+      calls.push(pathname);
+      return Response.json({features: pathname.endsWith('/search') ?
+        [feature({city:'Ступино', name:'проспект Победы',result_type:'street'})] : []});
+    },
+  });
+  assert.equal((await search('Ступино, проспект Победы'))[0].kind, 'Улица · ориентир');
+  assert.deepEqual(await search('Ступино, проспект Победы, 63'), []);
+  assert.deepEqual(calls,['/v1/geocode/autocomplete','/v1/geocode/search','/v1/geocode/autocomplete']);
+});
+
 test('nearby search uses inclusive distances and preserves the ordinary list when the address is cleared', () => {
   const origin = [55, 37];
   const point = (id, xy) => ({id, location: {xy}});

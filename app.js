@@ -683,7 +683,7 @@ function selectCandidate(item) {
 
 const geoapifyKey = document.querySelector('meta[name="vv-geoapify-key"]')?.content.trim();
 const closeCandidateLookup = setupLookup({input: $('candidate-search'), options: $('candidate-options'), status: $('candidate-status'),
-  lookup: createCandidateSearch(geoapifyKey, {cities: () => data.cities}), onSelect: selectCandidate,
+  lookup: createCandidateSearch(geoapifyKey, {cities: () => data.cities, cityCenter: city => findCityCenter(locations.cities, city)}), onSelect: selectCandidate,
   empty: 'Адрес не найден. Уточните город, улицу или номер дома.',
   unavailable: geoapifyKey ? 'Сервис поиска адресов недоступен. Можно повторить запрос или указать место на карте.'
     : 'Поиск по адресу пока не подключён. Можно указать место на карте.'});

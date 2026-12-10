@@ -32,8 +32,12 @@ const streetOrPlace = /^(?:ул|улица|проспект|шоссе|пере�
 
 function requestedLocality(query, cities) {
   const parts = query.split(',').map(localityName);
-  if (parts.length < 2) return '';
-  const explicit = parts.find(part => cities.some(city => localityName(city) === part));
+  const known = cities.map(localityName);
+  if (parts.length < 2) {
+    if (!metroWord.test(parts[0])) return '';
+    return known.find(city => parts[0].startsWith(city + ' ') || parts[0].endsWith(' ' + city)) ?? '';
+  }
+  const explicit = parts.find(part => known.includes(part));
   if (explicit) return explicit;
   return /^\p{L}[\p{L} ]*$/u.test(parts[0]) && !streetOrPlace.test(parts[0]) && streetOrPlace.test(parts[1]) ? parts[0] : '';
 }
@@ -52,7 +56,7 @@ export function geoapifyRequest(query) {
 }
 
 function metroKind(properties, query) {
-  const categories = String(properties.category ?? '').split(';');
+  const categories = Array.isArray(properties.categories) ? properties.categories : String(properties.category ?? '').split(';');
   if (categories.includes('public_transport.subway.entrance')) return 'Вход в метро';
   if (categories.some(category => category === 'public_transport.subway' || category.startsWith('public_transport.subway.'))) return 'Метро';
   const name = normalize(properties.name);
@@ -62,6 +66,15 @@ function metroKind(properties, query) {
     return categories.includes('public_transport.bus') ? 'Остановка у метро · ориентир' : 'Место у метро · ориентир';
   }
   return null;
+}
+
+function stationName(query, locality) {
+  const text = query.split(',').filter(part => localityName(part) !== locality).join(' ');
+  let name = text.split(/(?:^|\s)метро(?:\s+|$)/iu).at(-1).trim();
+  if (locality && normalize(name).endsWith(' ' + locality)) {
+    name = name.split(/\s+/u).slice(0, -locality.split(' ').length).join(' ');
+  }
+  return name.replace(/^[«"]+|[»"]+$/gu, '');
 }
 
 export function geoapifySuggestions(features, query, locality = '') {
@@ -111,11 +124,12 @@ export function geoapifySuggestions(features, query, locality = '') {
   return suggestions.slice(0, 7);
 }
 
-const provider = 'https://api.geoapify.com/v1/geocode/';
+const provider = 'https://api.geoapify.com';
+const stationCategories = 'public_transport.subway,public_transport.subway.entrance';
 const cacheEntries = 32;
 const reuseFor = 5 * 60_000;
 
-export function createCandidateSearch(apiKey, {fetcher = fetch, now = Date.now, cities = () => []} = {}) {
+export function createCandidateSearch(apiKey, {fetcher = fetch, now = Date.now, cities = () => [], cityCenter = () => null} = {}) {
   const cache = new Map();
   let blockedUntil = 0;
   return async (value, signal) => {
@@ -131,10 +145,10 @@ export function createCandidateSearch(apiKey, {fetcher = fetch, now = Date.now, 
       return saved.results;
     }
     if (!apiKey || now() < blockedUntil) throw Error('Поиск адресов недоступен.');
-    async function request(method, text) {
+    async function request(path, parameters) {
       signal?.throwIfAborted();
-      const params = new URLSearchParams({text, lang: 'ru', filter: 'countrycode:ru', limit: '12', apiKey});
-      const response = await fetcher(`${provider}${method}?${params}`, {
+      const params = new URLSearchParams({lang: 'ru', limit: '12', ...parameters, apiKey});
+      const response = await fetcher(`${provider}${path}?${params}`, {
         signal, credentials: 'omit', referrerPolicy: 'strict-origin-when-cross-origin', cache: 'no-store',
       });
       if (response.status === 429) {
@@ -149,10 +163,24 @@ export function createCandidateSearch(apiKey, {fetcher = fetch, now = Date.now, 
       return geoapifySuggestions(features, query, locality);
     }
 
-    let results = await request('autocomplete', query);
+    const geocode = (method, text) => request('/v1/geocode/' + method, {text, filter: 'countrycode:ru'});
+    const metro = metroWord.test(normalize(query));
+    const center = metro && locality ? cityCenter(locality) : null;
+    let results = [];
+    if (center) {
+      const name = stationName(query, locality);
+      if (name.length >= 3) {
+        const [lat, lon] = center;
+        // The circle restricts the provider request. Suggestions must still match the requested city.
+        results = await request('/v2/places', {name, categories: stationCategories, filter: `circle:${lon},${lat},35000`});
+      }
+    }
+    if (!results.length) results = await geocode('autocomplete', query);
     if (!results.length) {
       const fallback = geoapifyRequest(query);
-      if (fallback.method === 'search') results = await request(fallback.method, fallback.text);
+      if (fallback.method === 'search' || locality && !metro && !query.match(numberAtEnd)) {
+        results = await geocode('search', fallback.text);
+      }
     }
     if (!cache.has(key) && cache.size >= cacheEntries) cache.delete(cache.keys().next().value);
     cache.set(key, {results, until: now() + (results.length ? reuseFor : 60_000)});
