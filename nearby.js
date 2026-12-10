@@ -30,6 +30,15 @@ const areaTypes = new Map([
 const localityName = value => normalize(value).replace(/^(?:г|город|городской округ|г о) /u, '');
 const streetOrPlace = /^(?:ул|улица|проспект|шоссе|переулок|пер|площадь|метро|парк|дворец)(?: |$)/u;
 
+function withCitySeparator(query, cities) {
+  if (query.includes(',')) return query;
+  const folded = value => value.toLocaleLowerCase('ru').replaceAll('ё', 'е');
+  const text = folded(query);
+  const city = cities.filter(name => text.startsWith(folded(name) + ' '))
+    .sort((left, right) => right.length - left.length)[0];
+  return city ? `${city}, ${query.slice(city.length).trim()}` : query;
+}
+
 function requestedLocality(query, cities) {
   const parts = query.split(',').map(localityName);
   const known = cities.map(localityName);
@@ -133,10 +142,11 @@ export function createCandidateSearch(apiKey, {fetcher = fetch, now = Date.now, 
   const cache = new Map();
   let blockedUntil = 0;
   return async (value, signal) => {
-    const query = candidateQuery(value);
+    const knownCities = cities();
+    const query = withCitySeparator(candidateQuery(value), knownCities);
     if (query.length < 3) return [];
     signal?.throwIfAborted();
-    const locality = requestedLocality(query, cities());
+    const locality = requestedLocality(query, knownCities);
     const key = `${locality}:${query.toLocaleLowerCase('ru').replace(/\s+/gu, ' ')}`;
     const saved = cache.get(key);
     if (saved && now() < saved.until) {

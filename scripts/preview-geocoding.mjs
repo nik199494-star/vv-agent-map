@@ -14,8 +14,8 @@ createServer(async (request, response) => {
     const asset = new URL(request.url, `http://127.0.0.1:${port}`).pathname.slice(1) || 'index.html';
     if (!assets.includes(asset)) return response.writeHead(404).end();
     let bytes = await readFile(new URL('../dist/' + asset, import.meta.url));
-    if (asset === 'index.html' && key) {
-      bytes = bytes.toString().replace('name="vv-geoapify-key" content=""', `name="vv-geoapify-key" content="${key}"`);
+    if (asset === 'index.html') {
+      bytes = bytes.toString().replace(/name="vv-geoapify-key" content="[^"]*"/u, `name="vv-geoapify-key" content="${key}"`);
     }
     response.writeHead(200, {
       'Content-Type': (contentTypes[asset.split('.').at(-1)] ?? 'text/plain') + '; charset=utf-8',

@@ -137,6 +137,22 @@ test('Geoapify checks subway categories for a specified city before falling back
   ]);
 });
 
+test('Geoapify recognises a city prefix without a comma and keeps the landmark in that city', async () => {
+  const calls = [];
+  const search = createCandidateSearch('browser-key', {
+    cities: () => ['Москва'],
+    fetcher: async target => {
+      calls.push(new URL(target).searchParams.get('text'));
+      return Response.json({features: [
+        feature({city:'Курск',name:'Красная площадь', result_type:'street'}),
+        feature({name:'Красная площадь',result_type:'street'}),
+      ]});
+    },
+  });
+  assert.deepEqual((await search('москва красная площадь')).map(item=>item.area), ['Москва']);
+  assert.deepEqual(calls, ['Москва, красная площадь']);
+});
+
 test('Geoapify resolves exact streets and squares with full search after empty suggestions', async () => {
   const calls = [];
   const search = createCandidateSearch('browser-key', {

@@ -81,7 +81,7 @@ async function openMap(page, stores = points, coordinateRows = coordinates, {sel
     if (Object.hasOwn(data, asset)) return route.fulfill({body: data[asset], contentType: 'application/json'});
     const body = await readFile(new URL(`../${asset}`, import.meta.url));
     return route.fulfill({
-      body: asset === 'index.html' ? body.toString().replace('name="vv-geoapify-key" content=""', 'name="vv-geoapify-key" content="fixture"') : body,
+      body: asset === 'index.html' ? body.toString().replace(/name="vv-geoapify-key" content="[^"]*"/u, 'name="vv-geoapify-key" content="fixture"') : body,
       contentType: mimeTypes[asset.split('.').pop()] || 'application/json',
     });
   });
