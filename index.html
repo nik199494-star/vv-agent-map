@@ -12,10 +12,10 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./leaflet.css">
   <link rel="stylesheet" href="./MarkerCluster.css">
-  <link rel="stylesheet" href="./styles.css?v=20261210-geoapify-live">
+  <link rel="stylesheet" href="./styles.css?v=20261210-superfocus">
   <script defer src="./leaflet.js"></script>
   <script defer src="./leaflet.markercluster.js"></script>
-  <script type="module" src="./app.js?v=20261210-geoapify-live"></script>
+  <script type="module" src="./app.js?v=20261210-superfocus"></script>
 </head>
 <body>
   <header class="topbar">
@@ -49,6 +49,11 @@
     <button class="text-button" id="pick-candidate" type="button" hidden>Указать место на карте</button>
     <p class="lookup-privacy" id="candidate-privacy">Запрос передаётся в <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a> (данные <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>). Достаточно улицы или метро. Не вводите номер квартиры и личные данные.</p>
     <p class="candidate-selection" id="candidate-label" role="status"></p>
+    <div class="focus-tools">
+      <button class="button focus-toggle" id="focus-only" type="button" aria-pressed="false"><span aria-hidden="true">★</span> Только суперфокусы <strong id="focus-count">—</strong></button>
+      <button class="button focus-sort" id="focus-sort" type="button" aria-pressed="false">Сначала суперфокусы</button>
+      <p>Суперфокус — точка для усиленного подбора. Приоритет HRM показан отдельно.</p>
+    </div>
 
     <section class="summary" aria-label="Итоги подбора">
       <div class="metrics" id="metrics" aria-live="polite">
@@ -86,7 +91,7 @@
           <span class="picker-crosshair" id="picker-crosshair" aria-hidden="true" hidden>+</span>
           <button type="button" class="icon-button recenter" id="recenter" aria-label="Показать подходящие ТТ на карте" title="Показать подходящие ТТ на карте"><span data-icon="target"></span></button>
           <div class="map-message" id="map-message" hidden></div>
-          <div class="map-legend" id="legend" hidden><strong>Приоритет</strong><div id="legend-items"></div></div>
+          <div class="map-legend" id="legend" hidden><span class="focus-legend"><span aria-hidden="true">★</span> Суперфокус</span><strong>Приоритет HRM</strong><div id="legend-items"></div></div>
         </div>
         <div class="map-preview" id="map-preview" hidden></div>
       </section>

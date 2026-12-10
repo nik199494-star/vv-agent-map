@@ -1,10 +1,10 @@
-import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy} from './model.js?v=20261210-geoapify-live';
+import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy, focusDay, withActiveFocus, hasFocus, focusedRole, focusFirst} from './model.js?v=20261210-superfocus';
 import {isOutdated, sourceLabel} from './source.js';
 import {fetchRelease, selectRelease} from './rollback.js';
 import {readSnapshot, saveSnapshot} from './release-cache.js';
 import {attachLocations, findCityCenter, locationReasons} from './locations.js';
-import {distanceKm, nearbyPoints, createCandidateSearch} from './nearby.js?v=20261210-geoapify-live';
-import {setupLookup} from './lookup.js?v=20261210-geoapify-live';
+import {distanceKm, nearbyPoints, createCandidateSearch} from './nearby.js?v=20261210-superfocus';
+import {setupLookup} from './lookup.js?v=20261210-superfocus';
 
 const $ = id => document.getElementById(id);
 const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -35,6 +35,7 @@ document.querySelectorAll('[data-icon]').forEach(element => { element.innerHTML 
 const defaultState = {status: 'loading', points: [], priorities: [], cities: [], sourceDate: null,
   tiles: {url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>'}};
 let data = defaultState;
+let datedPoints = [], renderedFocusDay = '', sortFocus = false, focusCount = 0;
 const emptyLocations = {coordinates: {}, cities: {}};
 let locations = emptyLocations;
 let currentRelease = null;
@@ -62,7 +63,7 @@ const roleCount = {one: 'роль', few: 'роли', many: 'ролей', other: 
 
 const roleIcon = transport => transport.endsWith('-night') ? 'night' : (transport || 'shop');
 const rolePriority = role => role.priority ? `<span class="priority ${tone(role.priority)}"><span class="priority-dot"></span>${html(role.priority)}</span>` : '';
-const focusBadge = '<span class="focus-badge">Суперфокус</span>';
+const focusBadge = '<span class="focus-badge"><span aria-hidden="true">★</span> Суперфокус</span>';
 const numberField = id => $(id).value && $(id).validity.valid ? $(id).valueAsNumber : null;
 function getFilters() {
   return {
@@ -138,7 +139,7 @@ function renderRoleConditions(role) {
 }
 
 function renderPointCard(point, index = -1) {
-  const role = point.matched[0];
+  const role = focusedRole(point);
   const id = html(point.id);
   const other = point.roles.length - 1;
   const loc = addressState(point);
@@ -197,6 +198,7 @@ function renderResults() {
         ? ['Проверьте диапазон дохода', 'Нижняя граница должна быть меньше верхней или равна ей.']
         : withoutCoordinates.length
           ? ['ТТ с известным расстоянием не найдено', 'Увеличьте радиус или посмотрите ТТ без координат ниже.']
+          : filters.superFocus === 'yes' ? ['Подходящих суперфокусов нет', 'Измените фильтры, увеличьте радиус или отключите «Только суперфокусы».']
           : candidate ? ['Подходящих ТТ рядом не найдено', 'Увеличьте радиус или измените фильтры.']
           : ['Подходящих ТТ не найдено', data.points.length ? 'Измените поиск или сбросьте фильтры.' : 'В листе пока нет ТТ с положительным недобором.'];
   results.innerHTML = `<div class="empty">${icon('search')}<h3>${title}</h3><p>${description}</p></div>`;
@@ -229,6 +231,9 @@ function renderMetrics(filters) {
   const count = [filters.city, filters.priority, filters.superFocus, filters.need, filters.schedule, filters.format, filters.shift, filters.age, filters.conditions, filters.incomeFrom ?? filters.incomeTo].filter(value => value !== null && value !== '').length + filters.transport.length + Number(filters.minor);
   $('filter-count').textContent = count;
   $('filter-count').hidden = !count;
+  $('focus-only').setAttribute('aria-pressed', String(filters.superFocus === 'yes'));
+  $('focus-sort').setAttribute('aria-pressed', String(sortFocus));
+  $('focus-count').textContent = data.sourceDate ? number(focusCount) : '—';
   $('apply-filters').textContent = data.sourceDate ? `Показать ТТ · ${number(resultCount)}` : 'Показать ТТ';
   $('recenter').disabled = !map;
 }
@@ -307,15 +312,17 @@ function renderMap() {
     }
     const located = filtered.filter(point => point.location.xy);
     const highlighted = new Set(candidate ? located.slice(0, 3).map(point => point.id) : []);
-    const key = located.map(point => [point.id, point.location.xy, point.matched[0].priority, highlighted.has(point.id)].join(':')).join('|');
+    const key = located.map(point => [point.id, point.location.xy, focusedRole(point).priority, hasFocus(point), highlighted.has(point.id)].join(':')).join('|');
     if (key !== markerKey) {
       cluster.clearLayers();
       const markers = located.map((point, index) => {
-        const label = `ТТ №${point.id} — ${point.city}`;
+        const superFocus = hasFocus(point);
+        const label = `ТТ №${point.id} — ${point.city}${superFocus ? ' · Суперфокус' : ''}`;
         const content = candidate ? `<span class="map-marker-index" aria-hidden="true">${index + 1}</span>` : icon('shop');
         const marker = L.marker(point.location.xy, {
-          title: label, alt: label, riseOnHover: true,
-          icon: L.divIcon({className: 'map-marker-wrap', iconSize: [34, 34], iconAnchor: [17, 17], html: `<span class="map-marker ${tone(point.matched[0].priority)}${highlighted.has(point.id) ? ' marker-nearby' : ''}">${content}</span>`}),
+          title: label, alt: label, riseOnHover: true, superFocus, zIndexOffset: superFocus ? 300 : 0,
+          icon: L.divIcon({className: 'map-marker-wrap', iconSize: [34, 34], iconAnchor: [17, 17],
+            html: `<span class="map-marker ${tone(focusedRole(point).priority)}${highlighted.has(point.id) ? ' marker-nearby' : ''}${superFocus ? ' marker-focus' : ''}">${content}${superFocus ? '<b aria-hidden="true">★</b>' : ''}</span>`}),
         });
         marker.on('add', () => marker.getElement()?.setAttribute('aria-label', label));
         marker.on('click', () => {
@@ -338,11 +345,21 @@ function renderMap() {
 }
 
 function render(resetList = false) {
+  const day = focusDay();
+  const changedDay = renderedFocusDay !== day;
+  if (changedDay) {
+    renderedFocusDay = day;
+    data = {...data, points: withActiveFocus(datedPoints, day, data.sourceDate)};
+  }
   const filters = getFilters();
   const matching = findPoints(data.points, filters);
+  const radius = $('radius').value ? Number($('radius').value) : null;
+  const focusMatching = filters.superFocus === 'yes' ? matching : findPoints(data.points, {...filters, superFocus: 'yes'});
+  focusCount = candidate && radius !== null ? nearbyPoints(focusMatching, candidate.xy, radius).length : focusMatching.length;
   // Keep the priority, need and ID order already established by findPoints.
   withoutCoordinates = candidate ? matching.filter(point => !point.location.xy) : [];
-  filtered = nearbyPoints(matching, candidate?.xy, $('radius').value ? Number($('radius').value) : null);
+  filtered = nearbyPoints(matching, candidate?.xy, radius);
+  if (sortFocus) { focusFirst(filtered); focusFirst(withoutCoordinates); }
   renderMetrics(filters);
   if (resetList) {
     visible = visibleWithoutCoordinates = pageSize;
@@ -350,6 +367,7 @@ function render(resetList = false) {
   }
   renderResults();
   renderMap();
+  if (changedDay) syncOpenDetail();
 }
 
 function chooseView(value) {
@@ -413,7 +431,7 @@ function showPoint(id) {
   const point = findResultPoint(id);
   if (!point) return;
   selectedPoint = point;
-  selectedRole = point.matched?.[0] ?? point.roles[0];
+  selectedRole = point.matched ? focusedRole(point) : point.roles[0];
   $('detail-title').textContent = `ТТ №${point.id}${point.city ? ` — ${point.city}` : ''}`;
   renderDetail();
   $('detail').showModal();
@@ -449,7 +467,7 @@ function renderDetail() {
       ${address ? `<button type="button" class="button address-copy" data-copy-address aria-live="polite">${icon('copy')}Скопировать адрес</button>` : ''}</div>
     ${distance === null ? '' : `<p class="distance-detail">${number(Math.round(distance * 10) / 10)} км по прямой от выбранного места${radius && distance > radius ? ' · за пределами радиуса' : ''}</p>`}
     ${hint ? `<p class="address-state">${hint}${candidate ? ' · расстояние неизвестно' : ''}</p>` : ''}
-    ${point.roles.length > 1 ? `<p class="roles-label">Роли на ТТ</p><div class="role-navigation" role="group" aria-label="Выберите роль">${point.roles.map(item => `<button type="button" data-role="${html(item.id)}" aria-pressed="${item.id === role.id}" class="button"><span>${html(item.title)}</span>${matching.includes(item) ? '' : '<small>Вне фильтров</small>'}</button>`).join('')}</div>` : ''}
+    ${point.roles.length > 1 ? `<p class="roles-label">Роли на ТТ</p><div class="role-navigation" role="group" aria-label="Выберите роль">${point.roles.map(item => `<button type="button" data-role="${html(item.id)}" aria-pressed="${item.id === role.id}" class="button"><span>${html(item.title)}</span>${item.superFocus ? focusBadge : ''}${matching.includes(item) ? '' : '<small>Вне фильтров</small>'}</button>`).join('')}</div>` : ''}
     <section class="selected-role" aria-label="Условия выбранной роли" aria-live="polite">
       <p class="selected-role-label">Условия выбранной роли</p>
       <div class="detail-role"><h3>${html(role.title)}</h3>${rolePriority(role)}${role.superFocus ? focusBadge : ''}</div>
@@ -502,6 +520,8 @@ function displaySnapshot(release) {
   const snapshot = release?.snapshot;
   locations = release?.locations ?? emptyLocations;
   const points = attachLocations(applyPointRules(snapshot?.points ?? []), locations.coordinates);
+  datedPoints = points;
+  renderedFocusDay = '';
   data = {...defaultState, sourceDate: snapshot?.sourceDate ?? null, sourceDateKind: snapshot?.sourceDateKind,
     acceptedAt: snapshot?.acceptedAt, points, status: snapshot ? 'ready' : 'unavailable',
     priorities: [...new Set(points.flatMap(point => point.roles.map(role => role.priority)).filter(Boolean))],
@@ -509,6 +529,9 @@ function displaySnapshot(release) {
   cityZoomed = '';
   updateSource();
   render(true);
+}
+
+function syncOpenDetail() {
   if ($('detail').open) {
     const point = findResultPoint(selectedPoint.id);
     if (!point) { $('detail').close(); return; }
@@ -726,6 +749,14 @@ $('reset-filters').addEventListener('click', () => {
   render(true);
 });
 $('refresh').addEventListener('click', () => refreshData(true));
+$('focus-only').addEventListener('click', () => {
+  $('super-focus').value = $('super-focus').value === 'yes' ? '' : 'yes';
+  render(true);
+});
+$('focus-sort').addEventListener('click', () => {
+  sortFocus = !sortFocus;
+  render(true);
+});
 $('map-view').addEventListener('click', () => chooseView('map'));
 $('list-view').addEventListener('click', () => chooseView('list'));
 $('nearby-missing').addEventListener('click', () => {
@@ -786,7 +817,12 @@ if (window.L?.markerClusterGroup) {
   L.control.zoom({position: 'topright', zoomInTitle: 'Приблизить', zoomOutTitle: 'Отдалить'}).addTo(map);
   map.attributionControl.setPrefix('<a href="https://leafletjs.com/" target="_blank" rel="noopener">Leaflet</a>');
   cluster = L.markerClusterGroup({maxClusterRadius: 55, showCoverageOnHover: false, spiderfyOnMaxZoom: true,
-    iconCreateFunction: item => L.divIcon({className: 'map-cluster-wrap', iconSize: [44, 44], html: `<span class="map-cluster">${item.getChildCount()}</span>`}),
+    iconCreateFunction: item => {
+      const count = item.getChildCount();
+      const focused = item.getAllChildMarkers().filter(marker => marker.options.superFocus).length;
+      return L.divIcon({className: 'map-cluster-wrap', iconSize: [44, 44],
+        html: `<span class="map-cluster${focused ? ' cluster-focus' : ''}" role="img" aria-label="Всего ТТ: ${count}, суперфокусных: ${focused}"><span>${count}</span><small aria-hidden="true">★ ${focused}</small></span>`});
+    },
   }).addTo(map);
   $('pick-candidate').hidden = false;
   map.on('dragstart', () => { movedByUser = true; });
@@ -807,3 +843,4 @@ if (previousSnapshot) displaySnapshot(previousSnapshot);
 setBusy(false);
 refreshData();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshData(); });
+setInterval(() => { if (renderedFocusDay !== focusDay()) render(true); }, 15000);

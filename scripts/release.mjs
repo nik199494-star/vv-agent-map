@@ -54,9 +54,11 @@ export function assemble(handoff, pointRows, cityRows, index, previous, receipt,
   fence(handoff, previous, receipt);
   const pointView = project(pointRows, 'agent');
   const cityView = project(cityRows, 'cities');
+  const periods = handoff.focusPeriods;
+  const signature = pointView.signature + (periods === undefined ? '' : '\n' + JSON.stringify(periods));
   if (pointView.date !== handoff.sourceDate || cityView.date !== pointView.date ||
     !sameMetrics(handoff.metrics, pointView) || cityView.cities !== pointView.cities ||
-    sha256(pointView.signature) !== handoff.digest) throw Error('Витрины не совпали с принятым снимком и срезом городов.');
+    sha256(signature) !== handoff.digest) throw Error('Витрины не совпали с принятым снимком и срезом городов.');
 
   for (const row of pointRows.slice(4)) {
     if (row.some(cell => /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|AIza[0-9A-Za-z_-]{30,})\b/iu.test(cell))) {
@@ -68,6 +70,21 @@ export function assemble(handoff, pointRows, cityRows, index, previous, receipt,
   if (handoff.sourceDateKind === 'accepted') {
     snapshot.sourceDateKind = 'accepted';
     snapshot.acceptedAt = handoff.acceptedAt;
+  }
+  if (periods !== undefined) {
+    const isoDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+      dateKey(value.split('-').reverse().join('.')) === value;
+    if (!Array.isArray(periods) || periods.length > 497 || periods.some(row => !Array.isArray(row) ||
+      row.length !== 3 || typeof row[0] !== 'string' || !/^\d+$/.test(row[0]) ||
+      !isoDay(row[1]) || !isoDay(row[2]) || row[1] > row[2])) throw Error('Неверные периоды суперфокуса.');
+    const byId = new Map();
+    for (const [id, from, to] of periods) {
+      if (!byId.has(id)) byId.set(id, []);
+      byId.get(id).push([from, to]);
+    }
+    for (const point of snapshot.points) {
+      for (const role of point.roles) if (role.superFocus) role.focusPeriods = byId.get(point.id) ?? [];
+    }
   }
   if (!sameMetrics(metrics(snapshot.points), handoff.metrics)) throw Error('Публичная проекция изменила количество ролей, точек или итог недобора.');
   if (secretPattern.test(JSON.stringify(snapshot))) throw Error('В публичном снимке обнаружены контакты или секрет.');

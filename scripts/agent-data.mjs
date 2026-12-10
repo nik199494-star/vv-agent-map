@@ -1,4 +1,4 @@
-import {normalize, rank} from '../model.js';
+import {normalize, rank, withoutAgencyPay} from '../model.js';
 import {dateKey} from '../source.js';
 
 export const agentHeaders = ['Приоритет', 'Супер фокус', 'Город', 'ID ТТ', 'Адрес', 'Роль', 'НСВ', 'Недобор', 'В работе', 'Покрытие воронкой', 'Доход, ₽/день', 'Средний ₽/заказ', 'Пробег, км/день', 'Возраст', 'График HRM', 'Доп. условия'];
@@ -82,7 +82,7 @@ function candidateAge(value, conditions) {
 
 // Strip contact lines and common personal identifiers from free-form source cells.
 export function safeText(value) {
-  return clean(value)
+  return withoutAgencyPay(clean(value))
     .split(/\r?\n/)
     .filter(line => !/(?:^|\s)(?:фио|контакты?|телефон|паспорт|снилс|инн|дата рождения|фамилия и имя|данные кандидата|кандидат \d+|(?:список|реестр) (?:ка|кандидатов|выплат))(?=\s*[:№]|\s+\d)/iu.test(line))
     .join('\n')

@@ -200,16 +200,41 @@ function vvUpdateViews_(book, state) {
     state.phase = 'Обновление импорта агентской витрины';
     vvUpdateRefreshImports_(agent); state.agentImportsRefreshed = true; vvUpdateSave_(state);
   }
-  return vvUpdateCompare_(work,
+  var views = vvUpdateCompare_(work,
     vvUpdateGrid_(agent, 'Потребность точки', 16), vvUpdateGrid_(agent, 'Потребность города', 13),
     bzPoints, bzCities, state.sourceDate);
+  views.focusPeriods = vvUpdateFocusPeriods_(knowledge);
+  return views;
+}
+
+function vvUpdateFocusPeriods_(knowledge) {
+  var sheet = knowledge.getSheetByName('Периоды 100зз');
+  if (!sheet) throw Error('В базе знаний отсутствует лист «Периоды 100зз».');
+  // Follow the same audited source, positive-wave rule and inclusive dates as the BZ formula.
+  var ids = sheet.getRange('A4:A500').getValues(), eligibility = sheet.getRange('E4:E500').getValues(),
+    dates = sheet.getRange('G4:H500').getValues(), periods = new Set();
+  var today = Utilities.formatDate(new Date(), 'Europe/Moscow', 'yyyy-MM-dd');
+  var date = function (value) {
+    return value instanceof Date && !isNaN(value) ? Utilities.formatDate(value, 'Europe/Moscow', 'yyyy-MM-dd') : '';
+  };
+  ids.forEach(function (row, index) {
+    var qualifying = eligibility[index][0];
+    if (typeof qualifying !== 'number' || qualifying <= 0) return;
+    var id = vvId_(row[0]);
+    var from = date(dates[index][0]), to = date(dates[index][1]);
+    if (!id || !from || !to || from > to) throw Error('Неверные ID или даты в действующих периодах суперфокуса.');
+    if (to >= today) periods.add(JSON.stringify([id, from, to]));
+  });
+  return Array.from(periods).sort().map(function (value) { return JSON.parse(value); });
 }
 
 function vvUpdateFreeze_(state, views) {
   var agent = SpreadsheetApp.openById(vvUpdateBookId_('VV_AGENT_BOOK_ID')), p = views.projection;
   var passport = {kind: 'production', sourceDateKind: 'accepted', id: state.id, sourceSnapshotId: state.sourceSnapshotId,
     sourceDate: state.sourceDate, acceptedAt: state.acceptedAt, requestedAt: state.requestedAt, rawDigest: state.rawDigest,
-    digest: vvUpdateHash_(p.signature), metrics: {points: p.points, roles: p.roles, deficit: p.deficit}, geo: []};
+    digest: vvUpdateHash_(p.signature + (views.focusPeriods ? '\n' + JSON.stringify(views.focusPeriods) : '')),
+    metrics: {points: p.points, roles: p.roles, deficit: p.deficit}, geo: []};
+  if (views.focusPeriods) passport.focusPeriods = views.focusPeriods;
   var write = function (name, grid, width) {
     var sh = agent.getSheetByName(name) || agent.insertSheet(name);
     if (sh.getMaxRows() < grid.length) sh.insertRowsAfter(sh.getMaxRows(), grid.length - sh.getMaxRows());

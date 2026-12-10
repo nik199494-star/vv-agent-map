@@ -21,8 +21,41 @@ export function tone(priority) {
   return ['urgent', 'top', 'top', 'high'][rank(priority)] ?? 'normal';
 }
 
+const moscowDate = new Intl.DateTimeFormat('ru-RU', {timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit'});
+export const focusDay = (now = new Date()) => moscowDate.format(now).split('.').reverse().join('-');
+
+export function withActiveFocus(points, day, sourceDate) {
+  const legacyDay = String(sourceDate ?? '').split('.').reverse().join('-');
+  return points.map(point => ({...point, roles: point.roles.map(role => ({
+    ...role,
+    superFocus: role.superFocus && (Array.isArray(role.focusPeriods)
+      ? role.focusPeriods.some(period => Array.isArray(period) && period.length === 2 &&
+        /^\d{4}-\d{2}-\d{2}$/.test(period[0]) && /^\d{4}-\d{2}-\d{2}$/.test(period[1]) &&
+        period[0] <= day && day <= period[1])
+      : day === legacyDay),
+  }))}));
+}
+
+export const hasFocus = point => point.matched.some(role => role.superFocus);
+export const focusedRole = point => point.matched.find(role => role.superFocus) ?? point.matched[0];
+export function focusFirst(points) {
+  // Stable sort preserves distance within each group, or the usual HRM order without an origin.
+  return points.sort((a, b) => Number(hasFocus(b)) - Number(hasFocus(a)));
+}
+
 const underageNote = /(?<![\p{L}\p{N}])(?:нсв|несовершеннолетн\p{L}*|(?:от|с)\s+1[0-7]\s+лет|(?:до|младше)\s+18\s+лет)(?![\p{L}\p{N}])/iu;
 const ageField = /^возраст(?:ные ограничения)?\s*[:—–-]/iu;
+const agencyPay = /100\s*зз|(?:доход\p{L}*|доплат\p{L}*|итого|вознаграждени\p{L}*|ставк\p{L}*|выплат\p{L}*|бонус\p{L}*|преми\p{L}*)[^;·\n]{0,40}?(?<!\p{L})(?:ка(?!\p{L})|агент\p{L}*)|агентск\p{L}*\s+(?:доход|доплат|вознаграждени|ставк|выплат|бонус|преми)/iu;
+
+export function withoutAgencyPay(value) {
+  const text = String(value ?? '');
+  if (!agencyPay.test(text)) return text;
+  return text.split(/\r?\n/u).map(line => {
+    if (!agencyPay.test(line)) return line;
+    return line.split(/[;·]/u).map(part => part.trim()).filter(part => part && !agencyPay.test(part))
+      .join(line.includes('·') ? ' · ' : '; ');
+  }).filter(Boolean).join('\n');
+}
 
 function withoutAgeNotes(text) {
   return text.split(/\r?\n/u).flatMap(line => {
@@ -125,7 +158,7 @@ export function candidateCopy(point, role) {
   const formats = [];
   if (role.schedule.includes('full')) formats.push('Полная занятость');
   if (role.schedule.includes('part')) formats.push('Подработка');
-  const rawSchedule = role.scheduleRaw.split(/\s*[·;\n]\s*/u);
+  const rawSchedule = withoutAgencyPay(role.scheduleRaw).split(/\s*[·;\n]\s*/u);
   const shifts = role.schedule.map(key => dayParts[key]).filter(Boolean);
   const rotations = rawSchedule.filter(value => rotation.test(value))
     .map(value => value.replace(/\s*\/\s*/u, '/'));
@@ -144,7 +177,7 @@ export function candidateCopy(point, role) {
     clocks.set(interval, interval);
   };
 
-  for (const raw of role.conditions.split(/\r?\n/u)) {
+  for (const raw of withoutAgencyPay(role.conditions).split(/\r?\n/u)) {
     const line = withoutJargon(raw.replace(/^\s*⚠\uFE0F?\s*/u, '').trim());
     if (!meaningful(line)) continue;
     const field = /^([\p{L}.\s]+):\s*(.*)$/u.exec(line);

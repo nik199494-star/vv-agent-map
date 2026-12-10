@@ -12,6 +12,8 @@ import {productionRequest, productionPassport, pendingAddressChanges, production
 import {publishDaily, waitForPublication, assertDailyFiles, updateDemand} from '../scripts/update-demand.mjs';
 import {project, sha256} from '../scripts/projection.mjs';
 import {sourceLabel, validateSnapshot} from '../source.js';
+import {assemble} from '../scripts/release.mjs';
+import {candidateCopy, focusDay, withActiveFocus} from '../model.js';
 
 async function productionFixture() {
   const f = await demandPackageFixture();
@@ -116,6 +118,50 @@ async function appsScript() {
   runInNewContext(projection + '\n' + addon, ctx);
   return ctx;
 }
+
+test('superfocus exports positive Moscow dates only and preserves a preceding positive wave', async () => {
+  const c = await appsScript();
+  c.Date = Date;
+  c.Utilities = {formatDate: value => focusDay(value)};
+  const day = Date.now(), shifted = days => new Date(day + days * 86400000);
+  const values = {
+    'A4:A500': [[123], [123], [123], [321]],
+    'E4:E500': [[12345], [0], [54321], [67890]],
+    'G4:H500': [[shifted(-2), shifted(2)], [shifted(-1), shifted(3)], [shifted(1), shifted(4)], [shifted(-4), shifted(-1)]],
+  };
+  const book = {getSheetByName(name) {
+    assert.equal(name, 'Периоды 100зз');
+    return {getRange(range) { return {getValues: () => values[range]}; }};
+  }};
+  assert.deepEqual(JSON.parse(JSON.stringify(c.vvUpdateFocusPeriods_(book))), [
+    ['123', focusDay(shifted(-2)), focusDay(shifted(2))],
+    ['123', focusDay(shifted(1)), focusDay(shifted(4))],
+  ]);
+});
+
+test('signed superfocus dates apply only to eligible roles and expire at Moscow midnight', async () => {
+  const f = await productionFixture();
+  const points = f.input.points;
+  points[4][1] = 'Да';
+  points[4][10] = '7500';
+  points[4][15] = 'Медкнижка обязательна · Вознаграждение КА: 12345 ₽';
+  const focusPeriods = [['999001','2026-11-18','2026-11-20'],['999001','2026-11-20','2026-11-21']];
+  const signature = project(points, 'agent').signature;
+  const passport = {...f.passport, focusPeriods, digest: sha256(signature+'\n'+JSON.stringify(focusPeriods))};
+  const build = value => assemble(value, points, f.input.cities, {}, {sourceDate:'18.11.2026'}, null, f.now).snapshot;
+  const snapshot = build(passport);
+  const point = snapshot.points[0];
+  assert.deepEqual(point.roles[0].focusPeriods, focusPeriods.map(row=>row.slice(1)));
+  assert.equal(point.roles[1].focusPeriods, undefined);
+  assert.deepEqual(point.roles[0].income, {min:7500,max:7500});
+  assert.equal(point.roles[0].conditions,'Медкнижка обязательна');
+  assert.doesNotMatch(JSON.stringify(snapshot), /12345|Вознаграждение КА/u);
+  assert.doesNotMatch(candidateCopy(point,{...point.roles[0],conditions:points[4][15]}), /12345|Вознаграждение КА/u);
+  const active = time => withActiveFocus(snapshot.points, focusDay(new Date(time)), snapshot.sourceDate)[0].roles.map(role=>role.superFocus);
+  assert.deepEqual(active('2026-11-21T20:59:59Z'),[true,false]);
+  assert.deepEqual(active('2026-11-21T21:00:00Z'),[false,false]);
+  assert.throws(()=>build({...passport,focusPeriods:[...focusPeriods,['999002','2026-11-20','2026-11-30']]}),/Витрины не совпали/);
+});
 
 test('menu consent is required before locking or modifying any shared update state', async () => {
   for (const command of ['vvUpdateDemand', 'vvCheckDemandUpdate']) {
@@ -444,6 +490,7 @@ test('manual status check reconciles a retried failed run without creating a new
 
 test('refresh chained imports once, in source order, preserving formulas and unrelated cells', async () => {
   const c = await appsScript(), f = await productionFixture(), writes = [], reads = [];
+  c.vvUpdateFocusPeriods_ = () => [];
   const work = [...f.input.points.slice(0, 3), [], ...f.input.points.slice(3)];
   let knowledgeReady = false;
   const books = Object.fromEntries(['knowledge', 'agent'].map(id => [id, {
