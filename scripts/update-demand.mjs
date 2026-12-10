@@ -4,7 +4,7 @@ import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {assets} from '../build.mjs';
 import {buildDemandPackage} from './demand-package.mjs';
-import {productionRequest, productionPassport, readProductionInput} from './production-input.mjs';
+import {assertFocusCompatibility, productionRequest, productionPassport, readProductionInput} from './production-input.mjs';
 import {assemble} from './release.mjs';
 import {capturePagesBaseline, readStoredBaseline, verifyPagesBaseline} from './pages-baseline.mjs';
 import {sha256} from './projection.mjs';
@@ -94,6 +94,7 @@ export async function updateDemand({event, env, folder, fetcher = fetch, now = n
   // This also validates all public hashes and both release/rollback receipts.
   const publicFiles = await capturePagesBaseline(fetcher, wait);
   const snapshot = JSON.parse(publicFiles.files['demand.json']);
+  assertFocusCompatibility(publicFiles.files, snapshot, passport);
   if (snapshot.snapshotId === passport.id) {
     const rebuilt = assemble(passport, input.points, input.cities, JSON.parse(publicFiles.files['coordinates.json']),
       snapshot, null, new Date(passport.acceptedAt)).snapshot;

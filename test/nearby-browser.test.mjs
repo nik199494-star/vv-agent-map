@@ -401,12 +401,30 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
   const {chromium} = await import(pathToFileURL(playwrightPath));
   const browser = await chromium.launch({executablePath: chromePath});
   t.after(() => browser.close());
-  for (const viewport of viewports) {
+  for (const viewport of [...viewports, {width: 360, height: 800}]) {
     await t.test(`${viewport.width}×${viewport.height}`, async () => {
-      const page = await browser.newPage({viewport});
+      const mobile = viewport.width < 760;
+      const page = await browser.newPage({viewport, isMobile: mobile, hasTouch: mobile});
       try {
         const errors = []; page.on('pageerror', error => errors.push(error.message));
         await openMap(page, points, coordinates, {selectCandidate: false, cityCenters: {'москва': [55, 37]}});
+        const actions = page.locator('.search-actions');
+        const buttons = await actions.getByRole('button').evaluateAll(items => items.map(button => ({
+          id: button.id, ...button.getBoundingClientRect().toJSON(),
+        })));
+        assert.deepEqual(buttons.map(button => button.id), ['open-filters', 'open-store-lookup', 'pick-candidate']);
+        assert.ok(buttons.every(button => button.height === buttons[0].height && button.height >= 44 && button.right <= viewport.width));
+        if (mobile) {
+          assert.ok(buttons[2].top >= buttons[1].bottom);
+        } else {
+          assert.ok(buttons.every(button => button.top === buttons[0].top));
+          assert.ok(buttons[2].left > buttons[1].right);
+        }
+        assert.equal(await page.getByRole('heading', {name: 'Каталог ТТ'}).count(), 0);
+        assert.equal(await page.locator('.search-tools').getByRole('link', {name: /Geoapify/}).count(), 0);
+        const attribution = page.locator('.service-footer').getByRole('link', {name: 'Geoapify', exact: true});
+        assert.equal(await attribution.getAttribute('href'), 'https://www.geoapify.com/');
+        assert.doesNotMatch(await attribution.getAttribute('rel') ?? '', /nofollow/);
         await page.unroute(geocoder);
         let attempts = 0;
         await page.route(geocoder, route => { attempts++; return route.abort(); });
@@ -438,7 +456,13 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
         await page.unroute(geocoder);
         await page.route(geocoder, route => { attempts++; return route.fulfill({json: {features: [station]}}); });
         await page.locator('#candidate-search').press('Enter');
-        await page.getByRole('option', {name: /Станция проверки/}).click();
+        const option = page.getByRole('option', {name: /Станция проверки/});
+        await option.waitFor();
+        const optionsBox = await page.locator('#candidate-options').boundingBox();
+        const actionsBox = await actions.boundingBox();
+        assert.ok(mobile ? optionsBox.y + optionsBox.height <= actionsBox.y : optionsBox.x + optionsBox.width <= actionsBox.x);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await option.click();
         assert.equal(attempts, 3);
         await assertGroups(page, ['101', '107', '102'], ['105', '106', '108', '104'], 160);
         assert.deepEqual(errors, []);
@@ -623,6 +647,56 @@ test('Chromium: the store header keeps close and copy address separate on narrow
         await close.tap();
         await dialog.waitFor({state: 'hidden'});
       }
+    });
+  }
+});
+
+test('Chromium: superfocus markers, roles, count and sort agree across screen sizes and expire in the open map', {skip, timeout: 65_000}, async t => {
+  const {chromium} = await import(pathToFileURL(playwrightPath));
+  const browser = await chromium.launch({executablePath: chromePath});
+  t.after(() => browser.close());
+  const stores = [
+    point('121','Москва',[['electric','day','Низкий',2],autoDay('Высокий',4)]),
+    point('122','Москва',[autoDay('Критичный',5)]),
+    point('123','Москва',[autoDay('Средний',7)]),
+    point('124','Москва',[autoDay('Высокий',3)]),
+  ];
+  for (const index of [0,2,3]) Object.assign(stores[index].roles[0], {superFocus:true,focusPeriods:[['2026-12-09','2026-12-10']]});
+  const locations = Object.fromEntries([37.025,37.01,37.04].map((lon,i)=>[stores[i].id,
+    {city:'Москва',address:stores[i].address,xy:[55,lon]}]));
+  for (const width of [1440,320,360,390]) {
+    await t.test(width+' px', async t => {
+      const page = await browser.newPage({viewport:{width,height:900},isMobile:width<760,hasTouch:width<760});
+      t.after(()=>page.close());
+      await page.clock.install({time:new Date('2026-12-10T20:50:00Z')});
+      await openMap(page,stores,locations);
+      assert.equal(await content(page,'#focus-count'),'2');
+      assert.deepEqual(await groupIds(page,'#results'),['122','121','123']);
+      await page.getByRole('img',{name:'Всего ТТ: 3, суперфокусных: 2'}).first().waitFor();
+      await page.locator('#focus-sort').click();
+      assert.equal(await page.locator('#radius').inputValue(),'5');
+      assert.deepEqual(await groupIds(page,'#results'),['121','123','122']);
+      assert.equal(await page.locator('#results [data-point="122"] .focus-badge').count(),0);
+      assert.equal(await page.locator('#results [data-point="121"] .focus-badge').count(),1);
+      await page.locator('#focus-only').click();
+      assert.deepEqual(await groupIds(page,'#results'),['121','123']);
+      assert.equal(await content(page,'#focus-count'),'2');
+      await page.locator('#list-view').click();
+      await page.locator('#results [data-point="121"] [data-open-point]').click();
+      assert.equal(await content(page,'#detail .detail-role h3'),'Электровело-курьер');
+      assert.equal(await page.locator('#detail .detail-role .focus-badge').count(),1);
+      await page.locator('#detail [data-role="121-2"]').click();
+      assert.equal(await page.locator('#detail .detail-role .focus-badge').count(),0);
+      assert.equal(await page.locator('#detail [data-role="121-1"] .focus-badge').count(),1);
+      await page.locator('#close-detail').click();
+      await applyFilters(page,()=>page.locator('[data-transport="auto"]').click(),2);
+      assert.deepEqual(await groupIds(page,'#results'),['123']);
+      assert.equal(await content(page,'#focus-count'),'1');
+      await page.clock.setSystemTime(new Date('2026-12-10T21:00:00Z'));
+      await page.clock.runFor(15000);
+      assert.equal(await content(page,'#focus-count'),'0');
+      await page.getByRole('heading',{name:'Подходящих суперфокусов нет'}).waitFor();
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
     });
   }
 });

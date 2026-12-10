@@ -200,16 +200,46 @@ function vvUpdateViews_(book, state) {
     state.phase = 'Обновление импорта агентской витрины';
     vvUpdateRefreshImports_(agent); state.agentImportsRefreshed = true; vvUpdateSave_(state);
   }
-  return vvUpdateCompare_(work,
+  var views = vvUpdateCompare_(work,
     vvUpdateGrid_(agent, 'Потребность точки', 16), vvUpdateGrid_(agent, 'Потребность города', 13),
     bzPoints, bzCities, state.sourceDate);
+  views.focusPeriods = vvUpdateFocusPeriods_(knowledge, state.sourceDate);
+  return views;
+}
+
+function vvUpdateFocusPeriods_(knowledge, sourceDate) {
+  var sheet = knowledge.getSheetByName('Периоды 100зз');
+  if (!sheet) throw Error('В базе знаний отсутствует лист «Периоды 100зз».');
+  // Follow the same audited source, positive-wave rule and inclusive dates as the BZ formula.
+  var ids = sheet.getRange('A4:A500').getValues(), eligibility = sheet.getRange('E4:E500').getValues(),
+    dates = sheet.getRange('G4:H500').getValues(), periods = new Set();
+  // Keep the accepted work date for all checks of this request, including a retry after midnight.
+  var today = (sourceDate || Utilities.formatDate(new Date(), 'Europe/Moscow', 'dd.MM.yyyy')).split('.').reverse().join('-');
+  var date = function (value) {
+    return value instanceof Date && !isNaN(value) ? Utilities.formatDate(value, 'Europe/Moscow', 'yyyy-MM-dd') : '';
+  };
+  ids.forEach(function (row, index) {
+    var qualifying = eligibility[index][0];
+    if (typeof qualifying !== 'number' || qualifying <= 0) return;
+    var id = vvId_(row[0]);
+    var from = date(dates[index][0]), to = date(dates[index][1]);
+    if (!id || !from || !to || from > to) throw Error('Неверные ID или даты в действующих периодах суперфокуса.');
+    if (to >= today) periods.add(JSON.stringify([id, from, to]));
+  });
+  return Array.from(periods).sort().map(function (value) { return JSON.parse(value); });
+}
+
+function vvUpdateProjectionDigest_(views) {
+  return vvUpdateHash_(views.projection.signature + (views.focusPeriods ? '\n' + JSON.stringify(views.focusPeriods) : ''));
 }
 
 function vvUpdateFreeze_(state, views) {
   var agent = SpreadsheetApp.openById(vvUpdateBookId_('VV_AGENT_BOOK_ID')), p = views.projection;
   var passport = {kind: 'production', sourceDateKind: 'accepted', id: state.id, sourceSnapshotId: state.sourceSnapshotId,
     sourceDate: state.sourceDate, acceptedAt: state.acceptedAt, requestedAt: state.requestedAt, rawDigest: state.rawDigest,
-    digest: vvUpdateHash_(p.signature), metrics: {points: p.points, roles: p.roles, deficit: p.deficit}, geo: []};
+    digest: vvUpdateProjectionDigest_(views),
+    metrics: {points: p.points, roles: p.roles, deficit: p.deficit}, geo: []};
+  if (views.focusPeriods) passport.focusPeriods = views.focusPeriods;
   var write = function (name, grid, width) {
     var sh = agent.getSheetByName(name) || agent.insertSheet(name);
     if (sh.getMaxRows() < grid.length) sh.insertRowsAfter(sh.getMaxRows(), grid.length - sh.getMaxRows());
@@ -237,6 +267,7 @@ function vvUpdateFreeze_(state, views) {
   write('Паспорт публикации', [['Маркер', 'Паспорт'], [state.marker, JSON.stringify(passport)]], 2);
   SpreadsheetApp.flush();
   state.digest = passport.digest; state.metrics = passport.metrics;
+  if (passport.focusPeriods) state.focusProtocol = 1;
 }
 
 function vvUpdateFetchError_(cause, posting) {
@@ -417,7 +448,7 @@ function vvUpdateLocked_(start, queued) {
     var now = new Date(), sourceDate = Utilities.formatDate(now, 'Europe/Moscow', 'dd.MM.yyyy');
     if (previous && previous.success && previous.rawDigest === rawDigest && previous.sourceDate === sourceDate) {
       var current = vvUpdateViews_(book, previous);
-      if (vvUpdateHash_(current.projection.signature) === previous.digest) return vvUpdateStatus_(book, previous);
+      if (vvUpdateProjectionDigest_(current) === previous.digest) return vvUpdateStatus_(book, previous);
     }
     var log = book.getSheetByName('Снимки'), sourceSnapshotId = String(log.getRange(log.getLastRow(), 1).getValue());
     state = {marker: Utilities.getUuid(), id: Utilities.getUuid(), sourceSnapshotId: sourceSnapshotId,
@@ -504,9 +535,11 @@ function vvUpdateAdvance_(book, state) {
     var result = UrlFetchApp.fetch(VV_UPDATE.site + 'demand.json?request=' + state.marker, {muteHttpExceptions: true, followRedirects: false});
     var publicSnapshot;
     try { publicSnapshot = result.getResponseCode() === 200 ? JSON.parse(result.getContentText()) : null; } catch (_) {}
-    if (!publicSnapshot || publicSnapshot.snapshotId !== state.id || publicSnapshot.sourceDateKind !== 'accepted' || publicSnapshot.acceptedAt !== state.acceptedAt) throw Error('Опубликованная карта не совпала с запросом таблицы.');
+    if (!publicSnapshot || publicSnapshot.snapshotId !== state.id || publicSnapshot.sourceDateKind !== 'accepted' ||
+        publicSnapshot.acceptedAt !== state.acceptedAt ||
+        (state.focusProtocol === 1 && publicSnapshot.focusProtocol !== 1)) throw Error('Опубликованная карта не совпала с запросом таблицы.');
     var latest = vvUpdateViews_(book, state);
-    if (vvUpdateFull_(book) !== state.rawDigest || vvUpdateHash_(latest.projection.signature) !== state.digest) {
+    if (vvUpdateFull_(book) !== state.rawDigest || vvUpdateProjectionDigest_(latest) !== state.digest) {
       state.stage = 'Появились новые данные'; state.message = 'Предыдущий снимок опубликован. HRM или условия изменились: нажмите «Обновить потребность» для новых данных.';
     } else {
       state.success = true; state.stage = 'Готово'; state.message = 'Потребность обновлена в базе знаний и на карте. Можно сообщать агентам.';

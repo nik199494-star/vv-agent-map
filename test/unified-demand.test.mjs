@@ -8,10 +8,12 @@ import test from 'node:test';
 import {assets} from '../build.mjs';
 import {buildDemandPackage} from '../scripts/demand-package.mjs';
 import {demandPackageFixture} from '../scripts/demand-package-fixture.mjs';
-import {productionRequest, productionPassport, pendingAddressChanges, productionRanges, readProductionInput} from '../scripts/production-input.mjs';
+import {assertFocusCompatibility, productionRequest, productionPassport, pendingAddressChanges, productionRanges, readProductionInput} from '../scripts/production-input.mjs';
 import {publishDaily, waitForPublication, assertDailyFiles, updateDemand} from '../scripts/update-demand.mjs';
 import {project, sha256} from '../scripts/projection.mjs';
 import {sourceLabel, validateSnapshot} from '../source.js';
+import {assemble} from '../scripts/release.mjs';
+import {candidateCopy, focusDay, withActiveFocus} from '../model.js';
 
 async function productionFixture() {
   const f = await demandPackageFixture();
@@ -36,6 +38,15 @@ test('only a UUID from main can request production; stale or trial passports fai
       JSON.stringify({...f.passport, ...changed})]], f.request.request_id, f.now));
   }
   assert.throws(() => productionPassport(f.input.passportGrid, f.request.request_id, new Date('2026-11-21T01:00:00Z')));
+});
+
+test('superfocus rollout supports client-first staging and rejects both incompatible releases', () => {
+  const client = {'index.html': Buffer.from('<meta name="vv-focus-protocol" content="1">')};
+  const legacy = {'index.html': Buffer.from('<html lang="ru">')};
+  assert.doesNotThrow(() => assertFocusCompatibility(client, {}, {}));
+  assert.doesNotThrow(() => assertFocusCompatibility(client, {focusProtocol: 1}, {focusPeriods: []}));
+  assert.throws(() => assertFocusCompatibility(legacy, {}, {focusPeriods: []}), /Карта ещё не поддерживает/);
+  assert.throws(() => assertFocusCompatibility(client, {focusProtocol: 1}, {}), /Рабочий скрипт не передал даты/);
 });
 
 test('production builds a complete protected release, and changed addresses lose old coordinates', async t => {
@@ -116,6 +127,50 @@ async function appsScript() {
   runInNewContext(projection + '\n' + addon, ctx);
   return ctx;
 }
+
+test('superfocus exports positive Moscow dates only and preserves a preceding positive wave', async () => {
+  const c = await appsScript();
+  c.Date = Date;
+  c.Utilities = {formatDate: value => focusDay(value)};
+  const day = Date.now(), shifted = days => new Date(day + days * 86400000);
+  const values = {
+    'A4:A500': [[123], [123], [123], [321]],
+    'E4:E500': [[12345], [0], [54321], [67890]],
+    'G4:H500': [[shifted(-2), shifted(2)], [shifted(-1), shifted(3)], [shifted(1), shifted(4)], [shifted(-4), shifted(-1)]],
+  };
+  const book = {getSheetByName(name) {
+    assert.equal(name, 'Периоды 100зз');
+    return {getRange(range) { return {getValues: () => values[range]}; }};
+  }};
+  assert.deepEqual(JSON.parse(JSON.stringify(c.vvUpdateFocusPeriods_(book))), [
+    ['123', focusDay(shifted(-2)), focusDay(shifted(2))],
+    ['123', focusDay(shifted(1)), focusDay(shifted(4))],
+  ]);
+});
+
+test('signed superfocus dates apply only to eligible roles and expire at Moscow midnight', async () => {
+  const f = await productionFixture();
+  const points = f.input.points;
+  points[4][1] = 'Да';
+  points[4][10] = '7500';
+  points[4][15] = 'Медкнижка обязательна · Вознаграждение КА: 12345 ₽';
+  const focusPeriods = [['999001','2026-11-18','2026-11-20'],['999001','2026-11-20','2026-11-21']];
+  const signature = project(points, 'agent').signature;
+  const passport = {...f.passport, focusPeriods, digest: sha256(signature+'\n'+JSON.stringify(focusPeriods))};
+  const build = value => assemble(value, points, f.input.cities, {}, {sourceDate:'18.11.2026'}, null, f.now).snapshot;
+  const snapshot = build(passport);
+  const point = snapshot.points[0];
+  assert.deepEqual(point.roles[0].focusPeriods, focusPeriods.map(row=>row.slice(1)));
+  assert.equal(point.roles[1].focusPeriods, undefined);
+  assert.deepEqual(point.roles[0].income, {min:7500,max:7500});
+  assert.equal(point.roles[0].conditions,'Медкнижка обязательна');
+  assert.doesNotMatch(JSON.stringify(snapshot), /12345|Вознаграждение КА/u);
+  assert.doesNotMatch(candidateCopy(point,{...point.roles[0],conditions:points[4][15]}), /12345|Вознаграждение КА/u);
+  const active = time => withActiveFocus(snapshot.points, focusDay(new Date(time)), snapshot.sourceDate)[0].roles.map(role=>role.superFocus);
+  assert.deepEqual(active('2026-11-21T20:59:59Z'),[true,false]);
+  assert.deepEqual(active('2026-11-21T21:00:00Z'),[false,false]);
+  assert.throws(()=>build({...passport,focusPeriods:[...focusPeriods,['999002','2026-11-20','2026-11-30']]}),/Витрины не совпали/);
+});
 
 test('menu consent is required before locking or modifying any shared update state', async () => {
   for (const command of ['vvUpdateDemand', 'vvCheckDemandUpdate']) {
@@ -444,6 +499,7 @@ test('manual status check reconciles a retried failed run without creating a new
 
 test('refresh chained imports once, in source order, preserving formulas and unrelated cells', async () => {
   const c = await appsScript(), f = await productionFixture(), writes = [], reads = [];
+  c.vvUpdateFocusPeriods_ = () => [];
   const work = [...f.input.points.slice(0, 3), [], ...f.input.points.slice(3)];
   let knowledgeReady = false;
   const books = Object.fromEntries(['knowledge', 'agent'].map(id => [id, {
@@ -543,6 +599,83 @@ test('an import loading error identifies the delayed book and remains a view wai
 
 test('a complete cloud update verifies the new public bytes, while a repeated run makes no second commit', async t => {
   const f = await productionFixture();
+  const {c, props} = await workerFixture();
+  const RealDate = Date;
+  c.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [f.now])); }
+    static now() { return f.now.getTime(); }
+  };
+  props.set(c.VV_UPDATE.heartbeat, String(f.now.getTime()));
+  const formatMoscow = (date, _, pattern) => {
+    const isoDay = new RealDate(+date + 3 * 3600000).toISOString().slice(0, 10);
+    return pattern === 'yyyy-MM-dd' ? isoDay : isoDay.split('-').reverse().join('.');
+  };
+  const ids = ['queue', f.request.request_id, f.passport.id, 'queue-again'];
+  c.Utilities = {getUuid: () => ids.shift(), formatDate: formatMoscow};
+  c.vvUpdateHash_ = sha256;
+  c.vvUpdateFull_ = () => f.passport.rawDigest;
+  const workBook = {getSheetByName: () => ({getLastRow: () => 1,
+    getRange: () => ({getValue: () => f.passport.sourceSnapshotId})})};
+  c.vvUpdateBook_ = () => workBook;
+  const frozen = new Map(), writes = [];
+  const agent = {
+    getSheetByName: () => null,
+    insertSheet: name => ({getMaxRows: () => 100, getMaxColumns: () => 20, clearContents() {}, hideSheet() {},
+      getRange: () => ({
+        setNumberFormat() {},
+        setValues(rows) { writes.push(name); frozen.set(name, rows); },
+        getDisplayValues: () => frozen.get(name).map(row => row.map(value => value.replace(/^'(?=[=+\-@])/u, '')))
+      })
+    })
+  };
+  c.SpreadsheetApp = {openById: () => agent, setActiveSpreadsheet: book => assert.equal(book, workBook), flush() {}};
+  c.vvUpdateBookId_ = () => 'agent-copy';
+  c.vvUpdateControl_ = () => {};
+  let accepted = 0, dispatches = 0, publicSnapshot;
+  c.refreshDemand = () => { accepted++; };
+  f.input.points[4][1] = 'Да';
+  f.input.points[4][10] = '7300';
+  f.input.points[4][15] = 'Нужна медкнижка · Вознаграждение КА: 12345 ₽';
+  const workRows = [...f.input.points.slice(0, 3), [], ...f.input.points.slice(3)];
+  const focusSource = {'A4:A500': [['999001'], ['999001'], ['999001']], 'E4:E500': [[12345], [12346], [0]],
+    'G4:H500': [['2026-11-18', '2026-11-20'], ['2026-11-20', '2026-11-21'], ['', '']]
+      .map(row => row.map(date => date ? new c.Date(date + 'T09:00:00Z') : ''))};
+  const knowledge = {getSheetByName: name => {
+    assert.equal(name, 'Периоды 100зз');
+    return {getRange: range => ({getValues: () => focusSource[range]})};
+  }};
+  c.vvUpdateViews_ = (_, state) => ({
+    ...c.vvUpdateCompare_(workRows, f.input.points, f.input.cities, f.input.points, f.input.cities, state.sourceDate),
+    focusPeriods: c.vvUpdateFocusPeriods_(knowledge, state.sourceDate)
+  });
+  c.vvUpdateApi_ = (path, body) => {
+    if (path === c.VV_UPDATE.workflow) return {};
+    if (path === c.VV_UPDATE.workflow + '/dispatches') {
+      assert.equal(body.ref, 'main');
+      assert.equal(body.inputs.request_id, f.request.request_id);
+      dispatches++;
+      return {};
+    }
+    const run = {id: 42, event: 'workflow_dispatch', head_branch: 'main', path: '.github/workflows/update-demand.yml',
+      display_title: 'VV update ' + f.request.request_id, status: 'completed', conclusion: 'success'};
+    if (path.startsWith(c.VV_UPDATE.workflow + '/runs?')) {
+      const runs = publicSnapshot ? [run] : [];
+      return {total_count: runs.length, workflow_runs: runs};
+    }
+    if (path === 'actions/runs/42') return run;
+    if (path === 'actions/runs/42/jobs?per_page=100') return {total_count: 1,
+      jobs: [{name: 'publish', steps: [{name: 'Опубликовать и сверить 24 файла', conclusion: 'success'}]}]};
+    assert.fail('Unexpected Apps Script call: ' + path);
+  };
+  c.UrlFetchApp = {fetch: url => {
+    assert.ok(url.endsWith('/demand.json?request=' + f.request.request_id));
+    return {getResponseCode: () => 200, getContentText: () => JSON.stringify(publicSnapshot)};
+  }};
+  assert.equal(c.vvUpdateDemand().stage, 'В очереди');
+  c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'});
+  assert.equal(accepted, 1);
+  assert.equal(dispatches, 1);
+  assert.deepEqual(writes, ['Публикация точки', 'Публикация города', 'Паспорт публикации']);
   const parent = await mkdtemp(join(tmpdir(), 'vv-cloud-update-'));
   t.after(() => rm(parent, {recursive: true, force: true}));
   const folder = join(parent, 'package');
@@ -564,7 +697,8 @@ test('a complete cloud update verifies the new public bytes, while a repeated ru
     if (target.hostname === 'sheets.googleapis.com') {
       assert.ok(target.pathname.includes(env.VV_PRODUCTION_AGENT_ID));
       assert.deepEqual(target.searchParams.getAll('ranges'), productionRanges);
-      return Response.json({valueRanges: [f.input.points, f.input.cities, f.input.passportGrid].map(values => ({values}))});
+      return Response.json({valueRanges: ['Публикация точки', 'Публикация города', 'Паспорт публикации']
+        .map(name => ({values: frozen.get(name)}))});
     }
     const name = target.pathname.replace(/^\/vv-agent-map\//u, '') || 'index.html';
     return new Response(publicFiles.get(name), {status: publicFiles.has(name) ? 200 : 404});
@@ -590,6 +724,17 @@ test('a complete cloud update verifies the new public bytes, while a repeated ru
   assert.equal(result.status, 'PUBLISHED');
   assert.equal(result.snapshotId, f.passport.id);
   assert.equal(commits, 1); assert.equal(builds, 1);
+  publicSnapshot = JSON.parse(publicFiles.get('demand.json'));
+  assert.equal(publicSnapshot.focusProtocol, 1);
+  assert.equal(publicSnapshot.sourceDate, f.passport.sourceDate);
+  assert.deepEqual(publicSnapshot.points[0].roles[0].focusPeriods, [['2026-11-18', '2026-11-20'], ['2026-11-20', '2026-11-21']]);
+  assert.equal(publicSnapshot.points[0].roles[1].focusPeriods, undefined);
+  assert.deepEqual(publicSnapshot.points[0].roles[0].income, {min: 7300, max: 7300});
+  for (const [name, buffer] of publicFiles) assert.doesNotMatch(buffer.toString(), /Вознаграждение КА|12345 ₽|12346 ₽/u, name);
+  assert.equal(c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'}).stage, 'Готово');
+  assert.equal(c.vvUpdateDemand().stage, 'В очереди');
+  assert.equal(c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'}).stage, 'Готово');
+  assert.equal(dispatches, 1);
   const repeated = await updateDemand({event, env, folder: join(parent, 'repeated'), fetcher, now: f.now, wait: async () => {}, api});
   assert.equal(repeated.repeated, true);
   assert.equal(commits, 1); assert.equal(builds, 1);
