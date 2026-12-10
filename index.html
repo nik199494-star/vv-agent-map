@@ -6,15 +6,16 @@
   <meta name="theme-color" content="#f5f7f5">
   <meta name="description" content="Карта потребности ВкусВилл для подбора торговых точек и курьерских ролей агентами.">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://tile.openstreetmap.org data:; connect-src 'self' https://photon.komoot.io; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://tile.openstreetmap.org data:; connect-src 'self' https://api.geoapify.com; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta name="vv-geoapify-key" content="5fee7c2907094588b7ea1871b72903d6">
   <title>ВВ Агент | Карта потребности</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./leaflet.css">
   <link rel="stylesheet" href="./MarkerCluster.css">
-  <link rel="stylesheet" href="./styles.css?v=20261209-detail-header">
+  <link rel="stylesheet" href="./styles.css?v=20261210-geoapify-live">
   <script defer src="./leaflet.js"></script>
   <script defer src="./leaflet.markercluster.js"></script>
-  <script type="module" src="./app.js?v=20261209-detail-header"></script>
+  <script type="module" src="./app.js?v=20261210-geoapify-live"></script>
 </head>
 <body>
   <header class="topbar">
@@ -46,7 +47,8 @@
     </section>
     <p class="start-hint" id="start-hint">Укажите адрес кандидата, чтобы найти ближайшие ТТ.</p>
     <button class="text-button" id="pick-candidate" type="button" hidden>Указать место на карте</button>
-    <p class="lookup-privacy" id="candidate-privacy">Поиск обслуживает <a href="https://www.komoot.com/privacy" target="_blank" rel="noopener noreferrer">Photon</a>. Достаточно улицы или метро.</p>
+    <p class="lookup-privacy" id="candidate-privacy">Запрос передаётся в <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a> (данные <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>). Достаточно улицы или метро. Не вводите номер квартиры и личные данные.</p>
+    <p class="candidate-selection" id="candidate-label" role="status"></p>
 
     <section class="summary" aria-label="Итоги подбора">
       <div class="metrics" id="metrics" aria-live="polite">
@@ -56,7 +58,6 @@
         </div>
       </div>
       <div id="nearby-panel" class="nearby-panel" hidden>
-        <p id="candidate-label" class="sr-only" role="status"></p>
         <label class="nearby-radius" for="radius">Радиус по прямой <select id="radius"><option value="1">1 км</option><option value="3">3 км</option><option value="5" selected>5 км</option><option value="10">10 км</option><option value="15">15 км</option><option value="">Без ограничения</option></select></label>
       </div>
     </section>
