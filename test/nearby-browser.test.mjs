@@ -421,6 +421,10 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
           assert.ok(buttons[2].left > buttons[1].right);
         }
         assert.equal(await page.getByRole('heading', {name: 'Каталог ТТ'}).count(), 0);
+        assert.equal(await page.locator('.search-tools').getByRole('link', {name: /Geoapify/}).count(), 0);
+        const attribution = page.locator('.service-footer').getByRole('link', {name: 'Geoapify', exact: true});
+        assert.equal(await attribution.getAttribute('href'), 'https://www.geoapify.com/');
+        assert.doesNotMatch(await attribution.getAttribute('rel') ?? '', /nofollow/);
         await page.unroute(geocoder);
         let attempts = 0;
         await page.route(geocoder, route => { attempts++; return route.abort(); });
