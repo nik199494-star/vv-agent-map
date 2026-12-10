@@ -28,6 +28,13 @@ export function productionPassport(grid, requestId, now = new Date()) {
   return value;
 }
 
+export function assertFocusCompatibility(files, snapshot, passport) {
+  const dated = passport.focusPeriods !== undefined;
+  const supportsDates = files['index.html'].toString('utf8').includes('name="vv-focus-protocol" content="1"');
+  if (dated && !supportsDates) throw Error('Карта ещё не поддерживает даты суперфокуса. Сначала подтвердите выпуск клиента.');
+  if (!dated && snapshot.focusProtocol === 1) throw Error('Рабочий скрипт не передал даты уже подключённого суперфокуса. Установите согласованную версию.');
+}
+
 export async function readProductionInput(env, fetcher = fetch) {
   // Set once by the owner in the protected environment; never accepted as workflow input.
   const productionAgent = env.VV_PRODUCTION_AGENT_ID?.trim();

@@ -85,6 +85,7 @@ export function assemble(handoff, pointRows, cityRows, index, previous, receipt,
     for (const point of snapshot.points) {
       for (const role of point.roles) if (role.superFocus) role.focusPeriods = byId.get(point.id) ?? [];
     }
+    snapshot.focusProtocol = 1;
   }
   if (!sameMetrics(metrics(snapshot.points), handoff.metrics)) throw Error('Публичная проекция изменила количество ролей, точек или итог недобора.');
   if (secretPattern.test(JSON.stringify(snapshot))) throw Error('В публичном снимке обнаружены контакты или секрет.');

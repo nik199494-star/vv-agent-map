@@ -9,7 +9,7 @@ import {attachLocations, locationReasons} from '../locations.js';
 import {PreviewInputError, readDispatchPassport, readPreviewInput} from './dispatch-preview.mjs';
 import {assemble, metrics, validateHandoff} from './release.mjs';
 import {sha256} from './projection.mjs';
-import {productionPassport, pendingAddressChanges} from './production-input.mjs';
+import {assertFocusCompatibility, productionPassport, pendingAddressChanges} from './production-input.mjs';
 import {prepareRelease, readStoredBaseline, releaseClientFiles, savePagesBaseline, verifyPagesBaseline} from './pages-baseline.mjs';
 
 const integrationRef = 'refs/heads/codex/demand-package-test';
@@ -121,6 +121,7 @@ export async function buildDemandPackage({request, input, mode, folder, fetcher,
       validateHandoff(readDispatchPassport(passportGrid, request.request_id, now));
     if (mode === 'production') {
       if (clientMode !== 'published') throw Error('Ежедневное обновление сохраняет действующий интерфейс.');
+      assertFocusCompatibility(previous.files, previous.snapshot, passport);
       passport = {...passport, geo: pendingAddressChanges(points, JSON.parse(previous.files['coordinates.json']))};
     }
     if (passport.id !== request.snapshot_id || passport.sourceDate !== request.hrm_date) {
