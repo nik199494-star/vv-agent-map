@@ -81,7 +81,68 @@ function vvUpdateStatus_(book, state) {
   return state;
 }
 
+// A2:P803 is manual. A804:P1003 is reserved for the array result, never for corrections.
+// Input ranges are explicit so Sheets recalculates on edits, without permissions or side effects.
+/**
+ * @customfunction
+ */
+function VV_TT_DIRECTORY(titles, cities, manualIds) {
+  var manual = new Set(manualIds.map(function (r) { return vvId_(r[0]); }));
+  var entries = new Map();
+  titles.forEach(function (row, n) {
+    var title = vvText_(row[0]);
+    var match = title.match(/^\s*(\d{3,6})[\s_,]*(ДС|ГС|М|Ш|Ж)(?=[^А-Яа-яЁё]|$)[\s_,]*(.*)$/iu);
+    if (!match) return;
+    var id = vvId_(match[1]);
+    if (!id || manual.has(id)) return;
+    var city = vvCity_(cities[n][0]);
+    if (/^(не определ|город уточняется|уточнить)/iu.test(city)) city = '';
+    var previous = entries.get(id);
+    if (previous) {
+      if (previous.title !== title || previous.city !== city) previous.conflict = true;
+      return;
+    }
+    entries.set(id, {title: title, tag: match[2], city: city, tail: match[3]});
+  });
+  if (entries.size > 200) throw Error('Нет места в автоматической части справочника ТТ.');
+  if (!entries.size) return '';
+  return Array.from(entries, function (pair) {
+    var id = pair[0], row = pair[1], city = row.conflict ? '' : row.city;
+    var tail = row.tail, address = '';
+    // A city embedded in the title must match the independent city field exactly.
+    // Keep an empty directory address for ambiguous names so the raw label cannot leak through XLOOKUP.
+    if (city && /^[А-Яа-яЁё-]{3,}\d+[А-Яа-я]?$/.test(tail)) {
+      address = city + ', ' + tail.replace(/([А-Яа-яЁё])(\d)/, '$1 $2');
+    } else if (city && tail.split('_').length === 2 && vvKey_(tail.split('_')[0]) === vvKey_(city)) {
+      var part = tail.split('_')[1].trim();
+      if (/^(?:\d{1,3}-(?:й|я|е)\s+)?(?:мкр\.?|микрорайон|ул\.?\s+[а-яё -]+|улица\s+[а-яё -]+)[,\s]+д(?:\.|ом)?\s*\d{1,4}[а-яё]?(?:\/\d{1,3})?(?:[,\s]+(?:к\.?|корпус|стр\.?|строение)\s*\d{1,3}[а-яё]?)*$/iu.test(part)) {
+        address = city + ' ' + part;
+      }
+    }
+    var note = address ? 'Название ТТ в HRM FULL; координаты не подтверждены' : 'Адрес требует проверки';
+    return [id, row.tag, city, address, '', '', '', '', '', '', city ? 'Город из HRM FULL' : '', '', '', note, address, note];
+  });
+}
+
+function vvCheckDirectory_(book) {
+  var sheet = book.getSheetByName('Справочник ТТ');
+  if (!sheet) throw Error('Контроль: нет справочника ТТ.');
+  if (!/^=VV_TT_DIRECTORY\(/i.test(sheet.getRange('A804').getFormula())) {
+    throw Error('Контроль: проверьте формулу справочника ТТ в A804. Обновление остановлено.');
+  }
+  var ids = new Set();
+  sheet.getRange('A2:D1003').getDisplayValues().forEach(function (row, n) {
+    if (row.some(function (cell) { return /^#/.test(vvText_(cell)); })) {
+      throw Error('Контроль: ошибка в справочнике ТТ, строка ' + (n + 2) + '. Проверьте автоматический диапазон и ручные записи.');
+    }
+    var id = vvId_(row[0]);
+    if (id && ids.has(id)) throw Error('Контроль: повтор ID в справочнике ТТ №' + id + '.');
+    if (id) ids.add(id);
+  });
+}
+
 function vvUpdateFull_(book) {
+  vvCheckDirectory_(book);
   var sheet = book.getSheetByName('HRM FULL');
   if (!sheet || sheet.getLastRow() < 2 || sheet.getLastRow() >= 1200) throw Error('HRM FULL пуст или достиг предела 1200 строк. Нужна полная выгрузка и проверка диапазонов.');
   var rows = sheet.getDataRange().getValues();

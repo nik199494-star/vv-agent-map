@@ -51,7 +51,7 @@ const coordinates = Object.fromEntries(
     }),
 );
 
-async function mapTestData(stores, coordinateRows, cityCenters) {
+async function mapTestData(stores, coordinateRows, cityCenters, clock = Date.now()) {
   const data = {
     'coordinates.json': Buffer.from(JSON.stringify(coordinateRows)),
     'ru-city-centers.json': cityCenters ? Buffer.from(JSON.stringify(cityCenters)) : await readFile(new URL('../ru-city-centers.json', import.meta.url)),
@@ -59,7 +59,7 @@ async function mapTestData(stores, coordinateRows, cityCenters) {
   };
   const hash = name => createHash('sha256').update(data[name]).digest('hex');
   function publish(stores) {
-    data['demand.json'] = Buffer.from(JSON.stringify({schema: 3, sourceDate: '19.11.2026', publishedAt: new Date().toISOString(), points: stores}));
+    data['demand.json'] = Buffer.from(JSON.stringify({schema: 3, sourceDate: '19.11.2026', publishedAt: new Date(clock++).toISOString(), points: stores}));
     data['publication.json'] = Buffer.from(JSON.stringify({
       schema: 1, demand: hash('demand.json'), locations: hash('coordinates.json'), cities: hash('ru-city-centers.json'),
     }));
@@ -69,7 +69,7 @@ async function mapTestData(stores, coordinateRows, cityCenters) {
 }
 
 async function openMap(page, stores = points, coordinateRows = coordinates, {selectCandidate = true, cityCenters} = {}) {
-  const {data, publish} = await mapTestData(stores, coordinateRows, cityCenters);
+  const {data, publish} = await mapTestData(stores, coordinateRows, cityCenters, await page.evaluate(() => Date.now()));
   await page.route(geocoder, route => route.fulfill({
     headers: {'access-control-allow-origin': '*'}, json: {features: [station]},
   }));
@@ -347,7 +347,7 @@ test('Chromium: all roles at ТТ №4743 are adult-only in the card and clipboa
       const role = store.roles.find(role => role.id === roleId);
       await button.click();
       assert.equal(await button.getAttribute('aria-pressed'), 'true');
-      await page.locator('#detail summary').first().click();
+      assert.equal(await page.locator('.hrm-schedule p').textContent(), 'По 8 часов · Вечерние часы');
       await page.getByText('Исходные условия роли в HRM', {exact: true}).click();
       const text = await page.locator('#detail').innerText();
       assert.match(text, /Возраст\s+От 18 лет/);
@@ -428,7 +428,7 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
         await page.unroute(geocoder);
         let attempts = 0;
         await page.route(geocoder, route => { attempts++; return route.abort(); });
-        await page.locator('#candidate-search').fill('Москва Арбатская');
+        await page.locator('#candidate-search').fill('Москва Тестовая улица');
         await page.getByText('Сервис поиска адресов недоступен.', {exact: false}).waitFor();
         assert.equal(attempts, 1);
         await page.locator('#pick-candidate').click();
@@ -450,7 +450,7 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
         assert.equal(await page.locator('#list-view').getAttribute('aria-pressed'), 'true');
         await assertGroups(page, ['101', '107', '102'], ['105', '106', '108', '104'], 160);
         await page.locator('#clear-candidate').click();
-        await page.locator('#candidate-search').fill('Москва Арбатская');
+        await page.locator('#candidate-search').fill('Москва Тестовая улица');
         await page.getByText('Сервис поиска адресов недоступен.', {exact: false}).waitFor();
         assert.equal(attempts, 2);
         await page.unroute(geocoder);
@@ -540,15 +540,16 @@ test('Chromium: copy address and selected role on desktop and phone, with manual
   const address = 'Москва, ул. Коровий Вал, д. 1А, стр. 2';
   const store = {...point('101', 'Москва', [['auto', ['day', 'full'], 'Высокий', 5, 8],
     ['electric', [], 'Высокий', 2]]), address};
-  Object.assign(store.roles[0], {age: {min: 18, max: null}, conditions:
+  const raw = 'По согласованию · 2 / 2 в ночь · 4 / 2\n' + 'Вечерние часы · '.repeat(16) + '5 / 2';
+  Object.assign(store.roles[0], {scheduleRaw: raw, age: {min: 18, max: null}, conditions:
     'Формат: фултайм\nЧасы: 09:00–21:00\nМин. смена: 8 часов\nДокументы: Медкнижка обязательна\nПрочее: НСВ — нет'});
   const locations = {'101': {city: store.city, address, xy: [55, 37.01]}};
   const expected = [
     'ВкусВилл · ТТ №101', address, 'Авто-курьер', 'Формат занятости: Полная занятость',
-    'График: Дневные смены', 'Часы работы: 09:00–21:00', 'Минимальная смена: 8 ч',
+    'График: Дневные смены, 2/2 в ночь, 4/2, 5/2', 'Часы работы: 09:00–21:00', 'Минимальная смена: 8 ч',
     'Возраст: От 18 лет', 'Документы: Медкнижка обязательна',
   ].join('\n');
-  for (const viewport of [viewports[0], viewports[2]]) {
+  for (const viewport of [viewports[0], viewports[2], viewports[3], {width:360,height:800}]) {
     await t.test(viewport.width + ' px', async t => {
       const mobile = viewport.width < 760;
       const page = await browser.newPage({viewport, isMobile: mobile, hasTouch: mobile,
@@ -568,11 +569,20 @@ test('Chromium: copy address and selected role on desktop and phone, with manual
       await page.getByRole('button', {name: 'Адрес скопирован', exact: true}).waitFor();
       const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
       assert.equal(await clipboard(), address);
+      const schedules = page.getByRole('button', {name: 'Скопировать графики', exact: true});
+      assert.ok((await schedules.boundingBox()).height >= 44);
+      assert.equal(await page.locator('.hrm-schedule p').textContent(), raw);
+      assert.ok(await page.locator('#detail').evaluate(el => el.scrollWidth <= el.clientWidth));
+      await (mobile ? schedules.tap() : schedules.click());
+      await page.getByText('Графики скопированы', {exact:true}).waitFor();
+      assert.equal((await clipboard()).replace(/\r\n/g, '\n'), raw);
       const copyDetails = page.getByRole('button', {name: 'Скопировать данные ТТ', exact: true});
       await (mobile ? copyDetails.tap() : copyDetails.click());
       await page.getByRole('button', {name: 'Данные скопированы', exact: true}).waitFor();
       assert.equal((await clipboard()).replace(/\r\n/g, '\n'), expected);
       await page.getByRole('button', {name: /Электровело-курьер/}).click();
+      assert.equal(await schedules.count(), 0);
+      assert.match(await page.locator('.hrm-schedule p').textContent(), /Требует уточнения/);
       await copyDetails.click();
       await page.getByRole('button', {name: 'Данные скопированы', exact: true}).waitFor();
       assert.equal((await clipboard()).replace(/\r\n/g, '\n'), [
@@ -697,6 +707,49 @@ test('Chromium: superfocus markers, roles, count and sort agree across screen si
       assert.equal(await content(page,'#focus-count'),'0');
       await page.getByRole('heading',{name:'Подходящих суперфокусов нет'}).waitFor();
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
+    });
+  }
+});
+
+test('Chromium: station, district and settlement require a choice and use distinct coordinates', {skip,timeout:60000}, async t => {
+  const {chromium} = await import(pathToFileURL(playwrightPath));
+  const browser = await chromium.launch({executablePath:chromePath});
+  t.after(() => browser.close());
+  for (const width of [1440,320,360,390]) {
+    await t.test(width+' px', async t => {
+      const mobile = width < 760;
+      const page = await browser.newPage({viewport:{width,height:820},isMobile:mobile,hasTouch:mobile});
+      t.after(()=>page.close());
+      const stores = [point('101','Москва',[autoDay('Высокий',1)]), point('102','Москва',[autoDay('Средний',2)])];
+      const coords = Object.fromEntries(stores.map(({id,address,city},i)=>[id,{address,city,xy:i?[55.6989,37.7715]:[55.7319,37.73]}]));
+      await openMap(page,stores,coords,{selectCandidate:false});
+      await page.unroute(geocoder);
+      await page.route(geocoder, route => {
+        const district = new URL(route.request().url()).searchParams.get('text').includes('Кузьминки');
+        const properties = district ? {result_type:'suburb',name:'район Кузьминки',state:'Москва'} :
+          {result_type:'city',name:'Нижегородская',state:'Краснодарский край',category:'populated_place'};
+        route.fulfill({json:{features:[{properties:{country_code:'ru',...properties},
+          geometry:{coordinates:district?[37.7715,55.6989]:[39.9217,44.2713]}}]}});
+      });
+      const input = page.locator('#candidate-search'), options = page.locator('#candidate-options li');
+      const pick = option => mobile ? option.tap() : option.click();
+      await input.fill('Нижегородская');
+      await options.nth(2).waitFor();
+      assert.match(await options.first().textContent(),/Метро.*Москва/);
+      assert.match(await options.nth(2).textContent(),/Населённый пункт.*Краснодарский/);
+      await input.press('Enter');
+      assert.equal(await page.locator('.candidate-marker-wrap').count(),0);
+      await pick(options.first());
+      await page.locator('#radius').selectOption('1');
+      assert.deepEqual(await groupIds(page,'#results'),['101']);
+      await input.fill('Кузьминки');
+      const district = options.filter({hasText:'Район ·'});
+      await district.waitFor();
+      await pick(district);
+      assert.match(await content(page,'#candidate-label'),/район Кузьминки/);
+      assert.deepEqual(await groupIds(page,'#results'),['102']);
+      assert.equal(await page.locator('.candidate-marker-wrap').count(),1);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
     });
   }
 });

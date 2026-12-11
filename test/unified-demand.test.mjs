@@ -51,6 +51,9 @@ test('superfocus rollout supports client-first staging and rejects both incompat
 
 test('production builds a complete protected release, and changed addresses lose old coordinates', async t => {
   const f = await productionFixture();
+  // The live baseline now uses dated focus flags. Sign the actual empty period list too.
+  const signature = project(f.input.points, 'agent').signature;
+  f.input.passportGrid[1][1] = JSON.stringify({...f.passport, focusPeriods: [], digest: sha256(signature+'\n[]')});
   const parent = await mkdtemp(join(tmpdir(), 'vv-oneclick-'));
   t.after(() => rm(parent, {recursive: true, force: true}));
   const coordinates = {'999001': {city: 'Москва', address: 'Старый адрес', xy: [55.75, 37.62]},
@@ -62,6 +65,7 @@ test('production builds a complete protected release, and changed addresses lose
   assertDailyFiles(report.previousFiles, report.files);
   const snapshot = JSON.parse(await readFile(join(parent, 'release/release/demand.json')));
   assert.equal(snapshot.sourceDateKind, 'accepted');
+  assert.equal(snapshot.focusProtocol, 1);
   assert.equal(snapshot.acceptedAt, f.passport.acceptedAt);
   assert.equal(validateSnapshot(snapshot), snapshot);
   assert.match(sourceLabel(snapshot).value, /20\.11\.2026 11:00 МСК/);

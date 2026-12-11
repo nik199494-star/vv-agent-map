@@ -1,10 +1,10 @@
-import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy, focusDay, withActiveFocus, hasFocus, focusedRole, focusFirst} from './model.js?v=20261210-search-toolbar';
+import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy, focusDay, withActiveFocus, hasFocus, focusedRole, focusFirst, withoutAgencyPay} from './model.js?v=20261211-location';
 import {isOutdated, sourceLabel} from './source.js';
 import {fetchRelease, selectRelease} from './rollback.js';
 import {readSnapshot, saveSnapshot} from './release-cache.js';
 import {attachLocations, findCityCenter, locationReasons} from './locations.js';
-import {distanceKm, nearbyPoints, createCandidateSearch} from './nearby.js?v=20261210-search-toolbar';
-import {setupLookup} from './lookup.js?v=20261210-search-toolbar';
+import {distanceKm, nearbyPoints, createCandidateSearch, metroStations} from './nearby.js?v=20261211-location';
+import {setupLookup} from './lookup.js?v=20261211-location';
 
 const $ = id => document.getElementById(id);
 const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -458,6 +458,7 @@ function renderDetail() {
   const url = routeUrl(point);
   const hint = addressState(point);
   const address = copyAddress(point);
+  const rawSchedule = withoutAgencyPay(role.scheduleRaw);
   const distance = candidate && point.location.xy ? distanceKm(candidate.xy, point.location.xy) : null;
   const radius = Number($('radius').value);
   const cleanUnits = (value, suffix) => value ? `${value}${/₽|руб|км/iu.test(value) ? '' : suffix}` : UNKNOWN;
@@ -471,6 +472,12 @@ function renderDetail() {
       <p class="selected-role-label">Условия выбранной роли</p>
       <div class="detail-role"><h3>${html(role.title)}</h3>${rolePriority(role)}${role.superFocus ? focusBadge : ''}</div>
       ${renderRoleConditions(role)}
+      <div class="hrm-schedule">
+        <div><strong>Графики HRM</strong>
+          ${rawSchedule ? `<button type="button" class="button address-copy" data-copy-schedule aria-live="polite">${icon('copy')}Скопировать графики</button>` : ''}
+        </div>
+        <p>${html(rawSchedule || UNKNOWN)}</p>
+      </div>
       ${shiftNote}
       <p class="role-need">Недобор по выбранной роли — <strong>${number(role.need)} чел.</strong></p>
       <dl class="detail-grid">
@@ -483,13 +490,13 @@ function renderDetail() {
         ${role.schedule.includes('full') ? formatMetric('Формат', 'Полная занятость') : ''}
       </dl>
       ${role.income ? '<p class="income-note">Доход ориентировочный и зависит от фактически выполненных заказов.</p>' : ''}
-      ${role.scheduleRaw ? `<details class="detail-block"><summary>Исходный график HRM</summary><p>${html(role.scheduleRaw)}</p></details>` : ''}
       <details class="detail-block"><summary>Исходные условия роли в HRM</summary><p>${html(role.conditions || 'Условия не подтверждены')}</p></details>
     </section>
     <div class="detail-actions"><button type="button" class="button primary" data-copy aria-live="polite">${icon('copy')}Скопировать данные ТТ</button>${url ? `<a class="button" href="${html(url)}" target="_blank" rel="noopener noreferrer">${icon('route')}Построить маршрут</a>` : ''}</div>`;
 }
 
 const copyLabels = {
+  schedule: ['Скопировать графики', 'Графики скопированы', 'Графики для копирования'],
   address: ['Скопировать адрес', 'Адрес скопирован', 'Адрес для копирования'],
   details: ['Скопировать данные ТТ', 'Данные скопированы', 'Данные ТТ для кандидата'],
 };
@@ -705,8 +712,19 @@ function selectCandidate(item) {
 
 const geoapifyKey = document.querySelector('meta[name="vv-geoapify-key"]')?.content.trim();
 const closeCandidateLookup = setupLookup({input: $('candidate-search'), options: $('candidate-options'), status: $('candidate-status'),
-  lookup: createCandidateSearch(geoapifyKey, {cities: () => data.cities, cityCenter: city => findCityCenter(locations.cities, city)}), onSelect: selectCandidate,
-  empty: 'Адрес не найден. Уточните город, улицу или номер дома.',
+  lookup: createCandidateSearch(geoapifyKey, {
+    cities: () => [...new Set([...data.cities, ...Object.keys(locations.cities)])],
+    cityCenter: city => findCityCenter(locations.cities, city), stations: metroStations,
+    context() {
+      if (selectedCity) return findCityCenter(locations.cities, selectedCity);
+      if (map && map.getZoom() >= 9) {
+        const {lat, lng} = map.getCenter();
+        return [lat, lng];
+      }
+      return candidate?.xy;
+    },
+  }), onSelect: selectCandidate, requireSelection: true,
+  empty: 'Адрес не найден. Уточните город, район, улицу или метро.',
   unavailable: geoapifyKey ? 'Сервис поиска адресов недоступен. Можно повторить запрос или указать место на карте.'
     : 'Поиск по адресу пока не подключён. Можно указать место на карте.'});
 document.querySelector('.search-actions').addEventListener('pointerdown', event => {
@@ -804,6 +822,8 @@ $('detail').addEventListener('click', event => {
     selectedRole = selectedPoint.roles.find(role => role.id === button.dataset.role);
     renderDetail();
     $('detail').querySelector(`[data-role="${selectedRole.id}"]`).focus();
+  } else if (event.target.closest('[data-copy-schedule]') && selectedRole.scheduleRaw) {
+    copyText(event.target.closest('[data-copy-schedule]'), withoutAgencyPay(selectedRole.scheduleRaw), 'schedule');
   } else if (event.target.closest('[data-copy-address]')) {
     copyText(event.target.closest('[data-copy-address]'), copyAddress(selectedPoint), 'address');
   } else if (event.target.closest('[data-copy]')) {

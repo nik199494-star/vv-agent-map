@@ -13,10 +13,10 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./leaflet.css">
   <link rel="stylesheet" href="./MarkerCluster.css">
-  <link rel="stylesheet" href="./styles.css?v=20261210-search-toolbar">
+  <link rel="stylesheet" href="./styles.css?v=20261211-location">
   <script defer src="./leaflet.js"></script>
   <script defer src="./leaflet.markercluster.js"></script>
-  <script type="module" src="./app.js?v=20261210-search-toolbar"></script>
+  <script type="module" src="./app.js?v=20261211-location"></script>
 </head>
 <body>
   <header class="topbar">
@@ -35,7 +35,7 @@
         <label for="candidate-search">Адрес кандидата</label>
         <div class="global-search">
           <span data-icon="pin"></span>
-          <input id="candidate-search" type="search" role="combobox" aria-autocomplete="list" aria-controls="candidate-options" aria-expanded="false" autocomplete="off" spellcheck="false" placeholder="Город, улица или метро">
+          <input id="candidate-search" type="search" role="combobox" aria-autocomplete="list" aria-controls="candidate-options" aria-expanded="false" autocomplete="off" spellcheck="false" placeholder="Метро, район, город или улица">
           <button class="icon-button clear-candidate" id="clear-candidate" type="button" aria-label="Сбросить адрес" hidden><span data-icon="close"></span></button>
         </div>
         <ul id="candidate-options" class="lookup-options" role="listbox" aria-label="Подсказки адреса кандидата" hidden></ul>
