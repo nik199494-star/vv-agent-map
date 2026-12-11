@@ -1,5 +1,5 @@
 export function setupLookup({input, options, status, lookup, onSelect, min = 3, debounce = 650, timeout = 7000,
-  empty = 'Ничего не найдено', unavailable = 'Поиск временно недоступен. Повторите запрос.'}) {
+  requireSelection = false, empty = 'Ничего не найдено', unavailable = 'Поиск временно недоступен. Повторите запрос.'}) {
   let suggestions = [];
   let active = -1;
   let timer, deadline, controller, pending;
@@ -91,8 +91,9 @@ export function setupLookup({input, options, status, lookup, onSelect, min = 3, 
     if (event.key === 'Escape') { close(); return; }
     if (event.key === 'Enter') {
       event.preventDefault();
-      const item = suggestions[active] ?? (suggestions.length === 1 ? suggestions[0] : null);
+      const item = suggestions[active] ?? (!requireSelection && suggestions.length === 1 ? suggestions[0] : null);
       if (item) choose(item);
+      else if (suggestions.length) message('Выберите подходящий вариант из списка.');
       else queue();
       return;
     }

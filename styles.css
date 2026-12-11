@@ -207,6 +207,9 @@ input::placeholder { opacity: 1; color: var(--muted); }
 .detail-address svg { flex: 0 0 15px; }
 .address-copy { min-width: 44px; min-height: 44px; max-width: 100%; padding-inline: 9px; font-size: 13px; white-space: normal; }
 .address-copy svg { width: 15px; height: 15px; }
+.hrm-schedule { margin-top: 9px; padding: 8px 10px; background: var(--mint); border-radius: 9px; font-size: 13px; }
+.hrm-schedule > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px; color: var(--green-dark); }
+.hrm-schedule p { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; line-height: 1.5; }
 .detail-address svg { width: 15px; height: 15px; align-self: center; color: var(--muted); }
 .role-navigation { display: grid; gap: 4px; margin: 5px 0 8px; }
 .roles-label { font-size: 13px; font-weight: 700; }

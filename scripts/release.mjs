@@ -94,8 +94,13 @@ export function assemble(handoff, pointRows, cityRows, index, previous, receipt,
   const coordinates = {...index};
   for (const point of active.values()) {
     const known = coordinates[point.id], reviewed = reviewedIndex[point.id];
-    if (!isPosition(known?.xy) && known?.reason !== 'changed' && isPosition(reviewed?.xy) &&
-        matchesAddress(point, reviewed)) coordinates[point.id] = reviewed;
+    if (!reviewed || isPosition(known?.xy) || known?.reason === 'changed' || !matchesAddress(point, reviewed)) continue;
+    const {city, address, xy, sources, checkedOn} = reviewed;
+    if (!isPosition(xy) || !Array.isArray(sources) || !sources.length || !sources.every(safeSource) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(checkedOn) || !dateKey(checkedOn.split('-').reverse().join('.'))) {
+      throw Error('Некорректная запись геопроверки ТТ ' + point.id + '.');
+    }
+    coordinates[point.id] = {city, address, xy, sources, checkedOn};
   }
   const reviewed = new Set();
   for (const row of handoff.geo) {

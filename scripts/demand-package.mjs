@@ -127,7 +127,9 @@ export async function buildDemandPackage({request, input, mode, folder, fetcher,
     if (passport.id !== request.snapshot_id || passport.sourceDate !== request.hrm_date) {
       throw Error('ID снимка или дата HRM расходятся с указанными в запросе.');
     }
-    const {snapshot, coordinates, totals} = await assembleChecked(passport, points, cities, previous, now);
+    // Apply reviewed buildings only when assembling a new signed snapshot. Never change a live receipt in place.
+    const reviewed = await json(new URL('../automation/reviewed-locations.json', import.meta.url));
+    const {snapshot, coordinates, totals} = await assembleChecked(passport, points, cities, previous, now, reviewed);
 
     const demandFile = join(work, 'input-demand.json');
     const coordinatesFile = join(work, 'input-coordinates.json');
@@ -181,7 +183,7 @@ export async function buildDemandPackage({request, input, mode, folder, fetcher,
   }
 }
 
-function assembleChecked(passport, points, cities, previous, now) {
+function assembleChecked(passport, points, cities, previous, now, reviewed) {
   const accepted = new Date(passport.acceptedAt);
   if (accepted > now || dateKey(passport.sourceDate) > dateKey(moscowDay.format(accepted))) {
     throw Error('Дата HRM или время принятия снимка находится в будущем.');
@@ -192,7 +194,7 @@ function assembleChecked(passport, points, cities, previous, now) {
     throw Error('Снимок уже опубликован, отменён или старше действующей версии.');
   }
   return phase('Паспорт, точки, города или подтверждённые адреса не прошли сверку.', () =>
-    assemble(passport, points, cities, JSON.parse(previous.files['coordinates.json']), previous.snapshot, null, accepted));
+    assemble(passport, points, cities, JSON.parse(previous.files['coordinates.json']), previous.snapshot, null, accepted, reviewed));
 }
 
 const json = async path => JSON.parse(await readFile(path, 'utf8'));
