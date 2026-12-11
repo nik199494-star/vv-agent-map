@@ -90,6 +90,17 @@ test('a broken array, erased formula or duplicate must stop the update before an
 
 test('a fresh package attaches only the reviewed building and cannot override a changed or unverified point', async t=>{
   const f = await demandPackageFixture();
+  // Model the moment before the two real buildings were mapped. Daily releases
+  // already contain these IDs, so do not import their live coordinates here.
+  const fetchBaseline = f.fetcher;
+  const locations = '{}\n';
+  f.fetcher = async url => {
+    const name = new URL(url).pathname.split('/').pop();
+    if (name === 'coordinates.json') return new Response(locations);
+    const response = await fetchBaseline(url);
+    if (name !== 'publication.json') return response;
+    return Response.json({...await response.json(), locations: sha256(locations)});
+  };
   const {points,cities,passportGrid} = f.input;
   for (const row of points.slice(4)) {
     const checked = row[3] === '999001';
@@ -109,6 +120,9 @@ test('a fresh package attaches only the reviewed building and cannot override a 
   const known = records['9927'];
   assert.deepEqual(known.xy,[55.596462,37.886052]);
   assert.equal(records['4787'],undefined);
+  const reviewed = JSON.parse(await readFile(new URL('../automation/reviewed-locations.json', import.meta.url)));
+  assert.throws(() => assemble(signed,points,cities,reviewed,{sourceDate:'18.11.2026'},null,f.now,reviewed),
+    /Геоконфликт ТТ 4787/);
   const check = (prev,record) => assemble(signed,points,cities,prev,{sourceDate:'18.11.2026'},null,f.now,{'9927':record});
   assert.equal(check({'9927':{reason:'changed'}},known).totals.mapped,0);
   assert.equal(check({'9927':{reason:'pending'}},known).totals.mapped,1);
