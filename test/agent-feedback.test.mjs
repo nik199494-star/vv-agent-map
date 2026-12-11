@@ -68,7 +68,11 @@ test('dictionary uses matching HRM city and complete building, preserves manual 
     '1234':'','1235':'','1236':'','1237':'Москва ул. Садовая д. 8','1238':''});
   assert.ok(rows.every(r=>r.length===16));
   const checked = {id:'9927',city:'Лыткарино',address:addresses['9927'].replace(' д.', ', д.')};
-  const [ok,changed] = attachLocations([checked,{...checked,address:checked.address+'А'}], JSON.parse(await readFile(new URL('../automation/reviewed-locations.json',import.meta.url))));
+  const manual = {id:'4787',city:'Балашиха',address:'Балашиха, ул. Реутовская, д. 15'};
+  const [ok,changed,shop,other] = attachLocations([checked,{...checked,address:checked.address+'А'},manual,
+    {...manual,address:manual.address+'А'}], JSON.parse(await readFile(new URL('../automation/reviewed-locations.json',import.meta.url))));
+  assert.deepEqual(shop.location.xy,[55.784147,37.846921]);
+  assert.equal(other.location.xy,null);
   assert.deepEqual(ok.location.xy,[55.596462,37.886052]);
   assert.equal(changed.location.xy,null);
   assert.throws(()=>script.vvUpdateAddresses_([[],[],[],[],['ID ТТ','Адрес','Недобор'],['1234',addresses['1234'],2]]),/№1234/);
