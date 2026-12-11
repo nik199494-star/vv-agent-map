@@ -472,6 +472,114 @@ test('Chromium: a failed geocoder keeps manual map selection available and Enter
   }
 });
 
+test('Chromium IME: first Russian word shows suggestions before commit, without space or blur', {skip, timeout: 40_000}, async t => {
+  const {chromium} = await import(pathToFileURL(playwrightPath));
+  const browser = await chromium.launch({executablePath: chromePath});
+  t.after(() => browser.close());
+  for (const viewport of [viewports[2], viewports[0]]) {
+    await t.test(viewport.width + ' px', async t => {
+      const mobile = viewport.width < 760;
+      const page = await browser.newPage({viewport, locale: 'ru-RU', isMobile: mobile, hasTouch: mobile});
+      t.after(() => page.close());
+      await openMap(page, points, coordinates, {selectCandidate: false});
+      const calls = [];
+      await page.route(geocoder, route => {
+        calls.push(new URL(route.request().url()).searchParams.get('text'));
+        return route.fulfill({json: {features: []}});
+      });
+      const input = page.locator('#candidate-search'), first = page.locator('#candidate-options li').first();
+      const ime = await page.context().newCDPSession(page);
+      const compose = text => ime.send('Input.imeSetComposition', {
+        text, selectionStart: text.length, selectionEnd: text.length,
+      });
+      await input.focus();
+      await input.evaluate(el => {
+        const trace = window.imeEvents = [];
+        for (const type of ['compositionstart','compositionend','blur','input']) {
+          el.addEventListener(type, event => trace.push([type,event.isComposing]));
+        }
+      });
+      // Blink itself emits composing input events. No compositionend until commit.
+      for (let i = 1; i <= 'Перово'.length; i++) await compose('Перово'.slice(0,i));
+      await first.waitFor({timeout: 3500});
+      assert.match(await first.textContent(), /^ПеровоМетро.*Москва/);
+      const trace = await page.evaluate(() => window.imeEvents);
+      assert.equal(trace[0][0], 'compositionstart');
+      assert.ok(trace.some(([name, composing]) => name === 'input' && composing));
+      assert.ok(!trace.some(([name]) => name === 'compositionend' || name === 'blur'));
+      assert.deepEqual(calls, ['Перово']);
+      assert.equal(await input.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter', isComposing: true, cancelable: true, bubbles: true,
+      }))), true, 'IME Enter must not be intercepted by the suggestions');
+      await ime.send('Input.insertText', {text: 'Перово '});
+      assert.ok(await first.isVisible(), 'commit must not hide an already visible option');
+      await input.fill('  Перово  ');
+      assert.ok(await first.isVisible());
+      assert.equal(await input.inputValue(), '  Перово  ');
+      await input.fill('');
+      await page.keyboard.insertText(' ');
+      await compose('Нижегородская');
+      await first.waitFor({timeout: 3500});
+      assert.match(await first.textContent(), /^НижегородскаяМетро/);
+      await ime.send('Input.insertText', {text: 'Арбатская'});
+      await first.filter({hasText: /^АрбатскаяМетро/}).waitFor({timeout: 3500});
+      assert.deepEqual(calls, ['Перово','Нижегородская','Арбатская']);
+      assert.equal(await page.locator('.candidate-marker-wrap').count(), 0);
+      await (mobile ? first.tap() : first.click());
+      await page.locator('#nearby-panel').waitFor();
+      assert.match(await content(page, '#candidate-label'), /Арбатская/);
+      await page.locator('#clear-candidate').click();
+      await compose('Перово');
+      await first.filter({hasText: /^ПеровоМетро/}).waitFor({timeout: 3500});
+      await (mobile ? first.tap() : first.click());
+      assert.match(await content(page, '#candidate-label'), /Перово/);
+      assert.equal(await first.isVisible(), false);
+    });
+  }
+});
+
+test('Chromium IME: change-only replacement and late responses cannot resurrect stale choices', {skip, timeout: 20_000}, async t => {
+  const {chromium} = await import(pathToFileURL(playwrightPath));
+  const browser = await chromium.launch({executablePath: chromePath});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await openMap(page, points, coordinates, {selectCandidate: false});
+  // Deliberately ignore AbortSignal in this provider. The UI must still discard
+  // both a late success and a late failure, even for an A -> B -> A edit.
+  const result = await page.evaluate(async () => {
+    const {setupLookup} = await import('./lookup.js');
+    const input = document.createElement('input'), options = document.createElement('ul');
+    const status = document.createElement('p');
+    document.body.append(input,options,status);
+    const requests = [];
+    let started;
+    setupLookup({input, options, status, debounce: 0, lookup: (value, signal) =>
+      new Promise((resolve,reject) => { requests.push({value,signal,resolve,reject}); started(); })});
+    input.focus();
+    const edit = (value, type) => new Promise(resolve => {
+      started = resolve;
+      input.value = value;
+      input.dispatchEvent(new Event(type));
+    });
+    await edit('Перово','input');
+    await edit('Арбатская','change');
+    await edit(' Перово ','input');
+    requests[2].resolve([{label:'Перово',kind:'Метро'}]);
+    await Promise.resolve();
+    requests[0].resolve([{label:'Старый ответ'}]);
+    requests[1].reject(new Error('late'));
+    await Promise.resolve();
+    const visible = [options.textContent,status.textContent];
+    input.blur();
+    input.dispatchEvent(new CompositionEvent('compositionend'));
+    input.dispatchEvent(new Event('change'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return {visible, closed: options.hidden, calls: requests.map(r => [r.value,r.signal.aborted])};
+  });
+  assert.deepEqual(result, {visible:['ПеровоМетро',''], closed:true,
+    calls:[['Перово',true],['Арбатская',true],['Перово',false]]});
+});
+
 test('Chromium: candidate search cancels stale work, caches misses, and preserves selection after failures', {skip, timeout: 45_000}, async t => {
   const {chromium} = await import(pathToFileURL(playwrightPath));
   const browser = await chromium.launch({executablePath: chromePath});
@@ -767,6 +875,7 @@ test('Chromium: a previously opened map loads matching app, model and styles wit
   const version = html.match(/src="\.\/app\.js\?v=([^"]+)"/)?.[1];
   assert.ok(version);
   assert.notEqual(version, '20261208-search');
+  assert.notEqual(version, '20261211-location');
   assert.ok(html.includes('href="./styles.css?v=' + version + '"'));
   assert.ok(files['app.js'].toString().includes("from './model.js?v=" + version + "';"));
   for (const name of ['nearby.js', 'lookup.js']) {
@@ -828,7 +937,7 @@ test('Chromium: a previously opened map loads matching app, model and styles wit
   await page.reload({waitUntil: 'domcontentloaded'});
   await page.waitForFunction(expected => document.getElementById('count').textContent === expected, String(points.length));
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--fixture-old-css')), '');
-  for (const file of ['app.js', 'model.js', 'styles.css']) {
+  for (const file of ['app.js', 'model.js', 'styles.css', 'lookup.js']) {
     assert.ok(await page.evaluate(address => performance.getEntriesByName(address).some(e => e.transferSize > 0),
       new URL(file + '?v=' + version, url).href));
   }
