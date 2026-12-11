@@ -1,10 +1,10 @@
-import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy, focusDay, withActiveFocus, hasFocus, focusedRole, focusFirst, withoutAgencyPay} from './model.js?v=20261211-location';
+import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy, focusDay, withActiveFocus, hasFocus, focusedRole, focusFirst, withoutAgencyPay} from './model.js?v=20261211-ime';
 import {isOutdated, sourceLabel} from './source.js';
 import {fetchRelease, selectRelease} from './rollback.js';
 import {readSnapshot, saveSnapshot} from './release-cache.js';
 import {attachLocations, findCityCenter, locationReasons} from './locations.js';
-import {distanceKm, nearbyPoints, createCandidateSearch, metroStations} from './nearby.js?v=20261211-location';
-import {setupLookup} from './lookup.js?v=20261211-location';
+import {distanceKm, nearbyPoints, createCandidateSearch, metroStations} from './nearby.js?v=20261211-ime';
+import {setupLookup} from './lookup.js?v=20261211-ime';
 
 const $ = id => document.getElementById(id);
 const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));

@@ -2,7 +2,7 @@ export function setupLookup({input, options, status, lookup, onSelect, min = 3, 
   requireSelection = false, empty = 'Ничего не найдено', unavailable = 'Поиск временно недоступен. Повторите запрос.'}) {
   let suggestions = [];
   let active = -1;
-  let timer, deadline, controller, pending;
+  let timer, deadline, controller, currentQuery;
   let composing = false;
 
   function message(text) {
@@ -15,7 +15,7 @@ export function setupLookup({input, options, status, lookup, onSelect, min = 3, 
     clearTimeout(deadline);
     controller?.abort();
     controller = null;
-    pending = null;
+    currentQuery = null;
     suggestions = [];
     active = -1;
     options.hidden = true;
@@ -53,41 +53,54 @@ export function setupLookup({input, options, status, lookup, onSelect, min = 3, 
 
   function queue() {
     const value = input.value.trim();
-    if (value === pending) return;
+    // IMEs can commit the same text via input, compositionend and change.
+    // Keep an in-flight request or visible choices when only whitespace changed.
+    if (value === currentQuery) return;
     close();
-    if (composing || value.length < min) return;
-    pending = value;
+    if (value.length < min) return;
+    currentQuery = value;
     timer = setTimeout(async () => {
+      if (input.value.trim() !== value) return queue();
       const request = new AbortController();
       controller = request;
       deadline = setTimeout(() => {
+        if (controller !== request) return;
         request.abort();
         controller = null;
-        pending = null;
+        currentQuery = null;
         message(unavailable);
       }, timeout);
       message('Ищем…');
       try {
         const items = await lookup(value, request.signal);
-        if (controller === request) show(items);
+        if (controller !== request) return;
+        if (input.value.trim() !== value) return queue();
+        show(items);
       } catch {
         if (controller === request) message(unavailable);
       } finally {
         if (controller === request) {
           clearTimeout(deadline);
           controller = null;
-          pending = null;
+          if (!suggestions.length) currentQuery = null;
         }
       }
     }, debounce);
   }
 
-  input.addEventListener('compositionstart', () => { composing = true; close(); });
-  input.addEventListener('compositionend', () => { composing = false; queue(); });
+  // Predictive keyboards may keep a whole word composing until Space. Search
+  // its current value on input, but leave keyboard navigation to the IME.
+  function commit() {
+    composing = false;
+    if (document.activeElement === input) queue();
+  }
+  input.addEventListener('compositionstart', () => { composing = true; });
+  input.addEventListener('compositionend', commit);
   input.addEventListener('input', queue);
-  input.addEventListener('blur', close);
+  input.addEventListener('change', commit);
+  input.addEventListener('blur', () => { composing = false; close(); });
   input.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.isComposing || composing) return;
+    if (event.defaultPrevented || event.isComposing || composing || event.keyCode === 229) return;
     if (event.key === 'Escape') { close(); return; }
     if (event.key === 'Enter') {
       event.preventDefault();
