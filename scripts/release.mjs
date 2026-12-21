@@ -74,7 +74,7 @@ export function assemble(handoff, pointRows, cityRows, index, previous, receipt,
   if (periods !== undefined) {
     const isoDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
       dateKey(value.split('-').reverse().join('.')) === value;
-    if (!Array.isArray(periods) || periods.length > 497 || periods.some(row => !Array.isArray(row) ||
+    if (!Array.isArray(periods) || periods.some(row => !Array.isArray(row) ||
       row.length !== 3 || typeof row[0] !== 'string' || !/^\d+$/.test(row[0]) ||
       !isoDay(row[1]) || !isoDay(row[2]) || row[1] > row[2])) throw Error('Неверные периоды суперфокуса.');
     const byId = new Map();

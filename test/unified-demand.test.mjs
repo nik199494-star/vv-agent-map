@@ -132,24 +132,28 @@ async function appsScript() {
   return ctx;
 }
 
-test('superfocus exports positive Moscow dates only and preserves a preceding positive wave', async () => {
+test('superfocus reads rows beyond 500, validates numeric rates and preserves a preceding positive wave', async () => {
   const c = await appsScript();
   c.Date = Date;
   c.Utilities = {formatDate: value => focusDay(value)};
   const day = Date.now(), shifted = days => new Date(day + days * 86400000);
-  const values = {
-    'A4:A500': [[123], [123], [123], [321]],
-    'E4:E500': [[12345], [0], [54321], [67890]],
-    'G4:H500': [[shifted(-2), shifted(2)], [shifted(-1), shifted(3)], [shifted(1), shifted(4)], [shifted(-4), shifted(-1)]],
-  };
+  const grid = [['ID ТТ', 'Точка', 'Регион', 'ЦД-1', 'Бонус 100зз', 'Итого агенту', 'Период с', 'Период по', 'Волна'],
+    ...Array.from({length:500},() => []),
+    ...[[123,12345,-2,2],[123,0,-1,3],[123,54321,1,4],[321,67890,-4,-1]].map(([id, rate, from, to]) =>
+      [id, 'ТТ', 'Москва', 15000, rate, 15000 + rate, shifted(from), shifted(to), ''])];
   const book = {getSheetByName(name) {
     assert.equal(name, 'Периоды 100зз');
-    return {getRange(range) { return {getValues: () => values[range]}; }};
+    return {getLastRow: () => grid.length + 2, getRange(...range) {
+      assert.deepEqual(range,[3,1,grid.length,9]); return {getValues: () => grid};
+    }};
   }};
-  assert.deepEqual(JSON.parse(JSON.stringify(c.vvUpdateFocusPeriods_(book))), [
+  const sourceDate = focusDay(new Date(day)).split('-').reverse().join('.');
+  assert.deepEqual(JSON.parse(JSON.stringify(c.vvUpdateFocusPeriods_(c.vvUpdateFocusMatrix_(book),sourceDate))), [
     ['123', focusDay(shifted(-2)), focusDay(shifted(2))],
     ['123', focusDay(shifted(1)), focusDay(shifted(4))],
   ]);
+  grid.at(-1)[4] = '10 000 ₽';
+  assert.throws(() => c.vvUpdateFocusMatrix_(book),/ставки.*строке 507/);
 });
 
 test('signed superfocus dates apply only to eligible roles and expire at Moscow midnight', async () => {
@@ -201,6 +205,8 @@ async function workerFixture() {
   c.LockService = {getScriptLock: () => ({tryLock: () => true, releaseLock() {}})};
   c.vvUpdateBook_ = () => ({}); c.vvUpdateFull_ = () => 'raw-digest';
   c.vvUpdateStatus_ = (_, state) => state;
+  c.vvUpdateBookId_ = () => 'copy'; c.vvUpdateFocusMatrix_ = () => [];
+  c.vvUpdatePayout_ = () => {}; c.vvUpdateProjectionDigest_ = () => 'view-digest';
   let uuid = 0;
   c.Utilities = {getUuid: () => 'uuid-' + (++uuid), formatDate: () => '06.12.2026'};
   return {c, props};
@@ -242,7 +248,7 @@ test('worker claims a queue under lock once and refuses HRM changed after the cl
   const result = c.vvUpdateLocked_(true, request);
   assert.equal(result.done, true); assert.match(result.message, /HRM FULL изменился после/);
   assert.equal(props.has(c.VV_UPDATE.queue), false);
-  c.vvUpdateLocked_(true, request); assert.equal(preflights, 1);
+  c.vvUpdateLocked_(true, request); assert.equal(preflights, 0);
 });
 
 test('lock contention leaves the owner request queued for the next tick', async () => {
@@ -267,9 +273,9 @@ test('operator-to-owner handoff runs the real preparation and dispatches once', 
   let actor = 'operator', posts = 0;
   const ownerOnly = () => assert.equal(actor, 'owner');
   c.vvUpdateApi_ = (path, body) => { ownerOnly(); if (body) posts++; return {}; };
-  const book = {getSheetByName: () => ({getLastRow: () => 1, getRange: () => ({getValue: () => 'source'})})};
+  const book = {getSheetByName: () => ({getLastRow: () => 1, getRange: () => ({getValue: () => 'source', setValue: ownerOnly})})};
   c.vvUpdateBook_ = () => book;
-  c.SpreadsheetApp = {setActiveSpreadsheet: ownerOnly, flush: ownerOnly};
+  c.SpreadsheetApp = {setActiveSpreadsheet: ownerOnly, flush: ownerOnly, openById: ownerOnly};
   c.refreshDemand = ownerOnly; c.vvUpdateControl_ = ownerOnly;
   c.vvUpdateViews_ = () => { ownerOnly(); return {}; };
   c.vvUpdateFreeze_ = ownerOnly; c.vvUpdateFindRun_ = () => { ownerOnly(); return null; };
@@ -299,7 +305,7 @@ test('stale worker and invalid HRM do not report a successful update', async () 
   props.delete(c.VV_UPDATE.queue);
   c.vvUpdateFull_ = () => { throw Error('HRM FULL пуст'); };
   const state = c.vvUpdateDemand();
-  assert.equal(state.stage, 'Не запущено'); assert.equal(state.done, true);
+  assert.equal(state.stage, 'Ошибка'); assert.equal(state.done, true);
   assert.equal(state.message, 'HRM FULL пуст'); assert.ok(!state.announcement);
   assert.equal(props.has(c.VV_UPDATE.queue), false);
 });
@@ -325,7 +331,7 @@ test('permission errors use fixed actionable text without leaking original excep
   assert.doesNotMatch(message, /private-book|secret-token/);
 });
 
-test('failed new preflight never inherits a completed request or corrupts its success', async () => {
+test('invalid new data never inherits a completed request or corrupts its success', async () => {
   for (const success of [true, false]) {
     const c = await appsScript();
     const previous = {marker: 'old-request', id: 'old-snapshot', runId: 123, done: true,
@@ -336,18 +342,17 @@ test('failed new preflight never inherits a completed request or corrupts its su
     c.vvUpdateBook_ = () => ({}); c.vvUpdateReadState_ = () => stored;
     c.vvUpdateSave_ = value => { stored = value; };
     c.vvUpdateStatus_ = (_, value) => value;
+    c.vvUpdateFreshness_ = () => {};
     c.vvUpdateStopSchedule_ = () => {};
     c.refreshDemand = () => { refreshes++; };
-    c.vvUpdateApi_ = (path, body) => {
-      assert.equal(path, c.VV_UPDATE.workflow); assert.equal(body, undefined); calls++;
-      throw c.vvUpdateFetchError_(Error('Required permissions: script.external_request'), false);
-    };
+    c.vvUpdateApi_ = () => assert.fail('Invalid input must never reach GitHub');
+    c.vvUpdateFull_ = () => { calls++; throw Error('HRM FULL пуст'); };
     for (let n = 0; n < 2; n++) {
       const failed = c.vvUpdateLocked_(true);
-      assert.equal(failed.done, true); assert.equal(failed.stage, 'Не запущено');
+      assert.equal(failed.done, true); assert.equal(failed.stage, 'Ошибка');
       assert.equal(failed.marker, undefined); assert.equal(failed.runId, undefined);
       assert.equal(failed.success, undefined); assert.equal(failed.dispatchAttempted, undefined);
-      assert.match(failed.message, /VV_FETCH_OAUTH.*не отправлялся/);
+      assert.match(failed.message, /HRM FULL пуст/);
     }
     assert.equal(JSON.stringify(previous), before);
     assert.equal(refreshes, 0); assert.equal(calls, 2);
@@ -364,7 +369,8 @@ test('a later successful preflight accepts fresh HRM and creates a new UUID', as
   c.vvUpdateBook_ = () => book; c.vvUpdateReadState_ = () => stored;
   c.vvUpdateSave_ = value => { stored = value; };
   c.vvUpdateApi_ = () => ({}); c.vvUpdateFull_ = () => 'fresh-digest';
-  c.SpreadsheetApp = {setActiveSpreadsheet() {}, flush() {}};
+  c.SpreadsheetApp = {setActiveSpreadsheet() {}, flush() {}, openById() {}};
+  c.vvUpdateBookId_ = () => 'copy'; c.vvUpdateFocusMatrix_ = () => []; c.vvUpdatePayout_ = () => {};
   c.refreshDemand = () => { refreshed++; }; c.vvUpdateControl_ = () => {};
   const uuids = ['new-request', 'new-snapshot'];
   c.Utilities = {formatDate: () => '05.12.2026', getUuid: () => uuids.shift()};
@@ -439,9 +445,10 @@ test('the sheet checks changed role conditions, not just totals; a dash focus is
 
 test('an uncertain dispatch is persisted before POST and is never blindly repeated', async () => {
   const c = await appsScript();
-  const state = {marker: 'request', requestedAt: new Date().toISOString(), rawDigest: 'full'};
+  const state = {marker: 'request', requestedAt: new Date().toISOString(), rawDigest: 'full', tablesReady:true, digest:'view'};
   let posts = 0, savedBeforePost = false;
   c.vvUpdateFull_ = () => 'full'; c.vvUpdateViews_ = () => ({}); c.vvUpdateFreeze_ = () => {};
+  c.vvUpdatePayout_ = () => {}; c.vvUpdateProjectionDigest_ = () => 'view';
   c.vvUpdateFindRun_ = () => null; c.vvUpdateStatus_ = (_, s) => s;
   c.vvUpdateSave_ = s => { savedBeforePost = Boolean(s.dispatchAttempted); return s; };
   c.vvUpdateApi_ = () => { posts++; assert.ok(savedBeforePost); throw Error('Uncertain transport'); };
@@ -450,6 +457,62 @@ test('an uncertain dispatch is persisted before POST and is never blindly repeat
   c.vvUpdateAdvance_({}, state);
   assert.equal(posts, 1);
   assert.equal(state.runId, null);
+});
+
+test('401 and a temporary GitHub outage leave tables and Telegram ready, with a map-only retry', async () => {
+  for (const httpStatus of [401,503]) {
+    const {c, props} = await workerFixture();
+    const source = 'accepted-hrm';
+    let updateCount = 0, telegram = '', posts = 0, apiHealthy = false;
+    const book = {getSheetByName: name => ({getLastRow: () => 10, getRange: () => ({
+      getValue: () => source, setValue(value) { assert.equal(name,'Telegram'); telegram = value; }
+    })})};
+    c.vvUpdateBook_ = () => book;
+    c.SpreadsheetApp = {openById() {}, setActiveSpreadsheet() {}, flush() {}};
+    c.refreshDemand = () => { updateCount++; }; c.vvUpdateControl_ = () => {};
+    c.vvUpdateViews_ = () => ({waveMessage:'Волна проверена', matrix:[]});
+    c.vvUpdateFreeze_ = () => {};
+    function failure() { return Object.assign(Error('GitHub вернул HTTP ' + httpStatus), {httpStatus}); }
+    c.vvUpdateFindRun_ = () => { if (!apiHealthy && httpStatus === 503) throw failure(); };
+    c.vvUpdateApi_ = (path, body) => {
+      assert.equal(path, c.VV_UPDATE.workflow + '/dispatches');
+      assert.ok(body.inputs.request_id);
+      posts++;
+      if (!apiHealthy) throw failure();
+      return {};
+    };
+    const tick = () => c.vvContinueDemandUpdate({triggerUid:'owner-trigger'});
+    const read = () => JSON.parse(props.get(c.VV_UPDATE.state));
+    c.vvUpdateDemand(); tick(); tick(); tick();
+    const before = read();
+    assert.equal(before.stage, 'Частично готово');
+    assert.equal(before.tablesReady, true);
+    assert.equal(before.done, true);
+    assert.equal(before.sourceSnapshotId, source);
+    assert.equal(telegram, 'Волна проверена');
+    assert.match(before.announcement, /docs\.google\.com.*copy\/edit/);
+    assert.match(before.announcement, /Обновление карты пока недоступно/);
+    assert.equal(updateCount, 1);
+    apiHealthy = true;
+    c.vvRetryDemandMap(); tick();
+    const latest = read();
+    assert.equal(latest.id, before.id);
+    assert.equal(latest.acceptedAt, before.acceptedAt);
+    assert.equal(latest.sourceSnapshotId, source);
+    assert.notEqual(latest.marker, before.marker);
+    assert.equal(latest.dispatchAttempted, true);
+    assert.equal(updateCount, 1);
+    assert.equal(posts, httpStatus === 401 ? 2 : 1);
+  }
+});
+
+test('table verification rejects wrong focus flags and rates despite matching HRM totals', async () => {
+  const c = await appsScript();
+  const rates = new Map([['5818',{rate:10000}]]);
+  function grid(header, value) { return [[],[],[],['ID ТТ',header],['5818',value],['9928','—']]; }
+  c.vvUpdateCheckFocus_(grid('Бонус 100зз','+ 10 000 ₽'), grid('Супер фокус','Да'), rates);
+  assert.throws(() => c.vvUpdateCheckFocus_(grid('Бонус 100зз','+ 5 000 ₽'), grid('Супер фокус','Да'), rates),/база знаний.*5818/);
+  assert.throws(() => c.vvUpdateCheckFocus_(grid('Бонус 100зз','+ 10 000 ₽'), grid('Супер фокус','—'), rates),/агентская таблица.*5818/);
 });
 
 test('frozen snapshots discard retained currency formats and verify display values before committing a passport', async () => {
@@ -503,7 +566,7 @@ test('manual status check reconciles a retried failed run without creating a new
 
 test('refresh chained imports once, in source order, preserving formulas and unrelated cells', async () => {
   const c = await appsScript(), f = await productionFixture(), writes = [], reads = [];
-  c.vvUpdateFocusPeriods_ = () => [];
+  c.vvUpdateFocusMatrix_ = () => []; c.vvUpdateCheckFocus_ = () => {};
   const work = [...f.input.points.slice(0, 3), [], ...f.input.points.slice(3)];
   let knowledgeReady = false;
   const books = Object.fromEntries(['knowledge', 'agent'].map(id => [id, {
@@ -619,7 +682,7 @@ test('a complete cloud update verifies the new public bytes, while a repeated ru
   c.vvUpdateHash_ = sha256;
   c.vvUpdateFull_ = () => f.passport.rawDigest;
   const workBook = {getSheetByName: () => ({getLastRow: () => 1,
-    getRange: () => ({getValue: () => f.passport.sourceSnapshotId})})};
+    getRange: () => ({getValue: () => f.passport.sourceSnapshotId, setValue() {}})})};
   c.vvUpdateBook_ = () => workBook;
   const frozen = new Map(), writes = [];
   const agent = {
@@ -641,16 +704,15 @@ test('a complete cloud update verifies the new public bytes, while a repeated ru
   f.input.points[4][10] = '7300';
   f.input.points[4][15] = 'Нужна медкнижка · Вознаграждение КА: 12345 ₽';
   const workRows = [...f.input.points.slice(0, 3), [], ...f.input.points.slice(3)];
-  const focusSource = {'A4:A500': [['999001'], ['999001'], ['999001']], 'E4:E500': [[12345], [12346], [0]],
-    'G4:H500': [['2026-11-18', '2026-11-20'], ['2026-11-20', '2026-11-21'], ['', '']]
-      .map(row => row.map(date => date ? new c.Date(date + 'T09:00:00Z') : ''))};
-  const knowledge = {getSheetByName: name => {
-    assert.equal(name, 'Периоды 100зз');
-    return {getRange: range => ({getValues: () => focusSource[range]})};
-  }};
+  const matrix = [
+    {id: '999001', rate: 12345, from: '2026-11-18', to: '2026-11-20'},
+    {id: '999001', rate: 12346, from: '2026-11-20', to: '2026-11-21'},
+  ];
+  c.vvUpdateFocusMatrix_ = () => matrix;
+  c.vvUpdateProjectionDigest_ = views => sha256(views.projection.signature + '\n' + JSON.stringify(views.focusPeriods));
   c.vvUpdateViews_ = (_, state) => ({
     ...c.vvUpdateCompare_(workRows, f.input.points, f.input.cities, f.input.points, f.input.cities, state.sourceDate),
-    focusPeriods: c.vvUpdateFocusPeriods_(knowledge, state.sourceDate)
+    focusPeriods: c.vvUpdateFocusPeriods_(matrix, state.sourceDate), matrix, waveMessage:'Тест периода'
   });
   c.vvUpdateApi_ = (path, body) => {
     if (path === c.VV_UPDATE.workflow) return {};
