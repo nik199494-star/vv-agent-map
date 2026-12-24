@@ -35,7 +35,7 @@ function point(id, city, roles, addressConflict = false) {
 const autoDay = (priority, need) => ['auto', 'day', priority, need];
 const points = [
   point('103', 'Москва', [autoDay('Критичный', 20)]),
-  point('104', 'Москва', [autoDay('Низкий', 30)]),
+  {...point('104', 'Москва', [autoDay('Низкий', 30)]), address: ''},
   point('101', 'Москва', [['auto', 'day', 'Высокий', 5, 4]]),
   point('106', 'Москва', [autoDay('Критичный', 7)], true),
   point('102', 'Москва', [autoDay('Высокий', 4)]),
@@ -50,6 +50,7 @@ const coordinates = Object.fromEntries(
       return [id, {city, address, xy}];
     }),
 );
+coordinates['104'] = {city: 'Москва', address: 'Старый адрес, д. 104', xy: [55, 37.02]};
 
 async function mapTestData(stores, coordinateRows, cityCenters, clock = Date.now()) {
   const data = {
@@ -160,6 +161,11 @@ test('Chromium: two result groups survive mode, radius and filter changes on des
       assert.equal(await content(page, '#nearby-results-title'), 'Ближайшие ТТ · 3');
       assert.equal(await content(page, '#without-coordinates-description'), 'Расстояние до этих ТТ пока неизвестно');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+
+      await page.locator(`${unknownGroup} [data-point="104"]`).getByRole('button', {name: /Все роли и условия/}).click();
+      assert.match(await content(page, '#detail .detail-address'), /Адрес уточняется/);
+      assert.equal(await page.locator('#detail a[href*="rtext="]').count(), 0);
+      await page.locator('#close-detail').click();
 
       await applyFilters(page, async () => {
         await page.locator('[data-transport="auto"]').click();
@@ -878,7 +884,7 @@ test('Chromium: a previously opened map loads matching app, model and styles wit
   assert.notEqual(version, '20261211-location');
   assert.ok(html.includes('href="./styles.css?v=' + version + '"'));
   assert.ok(files['app.js'].toString().includes("from './model.js?v=" + version + "';"));
-  for (const name of ['nearby.js', 'lookup.js']) {
+  for (const name of ['nearby.js', 'lookup.js', 'locations.js']) {
     assert.ok(files['app.js'].toString().includes(`from './${name}?v=${version}';`));
   }
 
@@ -937,7 +943,7 @@ test('Chromium: a previously opened map loads matching app, model and styles wit
   await page.reload({waitUntil: 'domcontentloaded'});
   await page.waitForFunction(expected => document.getElementById('count').textContent === expected, String(points.length));
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--fixture-old-css')), '');
-  for (const file of ['app.js', 'model.js', 'styles.css', 'lookup.js']) {
+  for (const file of ['app.js', 'model.js', 'styles.css', 'lookup.js', 'locations.js']) {
     assert.ok(await page.evaluate(address => performance.getEntriesByName(address).some(e => e.transferSize > 0),
       new URL(file + '?v=' + version, url).href));
   }

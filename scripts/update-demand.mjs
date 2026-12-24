@@ -98,6 +98,8 @@ export async function updateDemand({event, env, folder, fetcher = fetch, now = n
   if (snapshot.snapshotId === passport.id) {
     const rebuilt = assemble(passport, input.points, input.cities, JSON.parse(publicFiles.files['coordinates.json']),
       snapshot, null, new Date(passport.acceptedAt)).snapshot;
+    // Older releases were signed before the map included a list of unresolved points.
+    if (!Object.hasOwn(snapshot, 'locationIssues')) delete rebuilt.locationIssues;
     if (sha256(JSON.stringify(rebuilt) + '\n') !== publicFiles.manifest['demand.json']) {
       throw Error('Опубликованный ID совпал, содержимое снимка расходится с рабочим паспортом.');
     }

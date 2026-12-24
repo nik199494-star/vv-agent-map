@@ -1,10 +1,10 @@
-import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy, focusDay, withActiveFocus, hasFocus, focusedRole, focusFirst, withoutAgencyPay} from './model.js?v=20261211-ime';
+import {UNKNOWN, TRANSPORT, SCHEDULE, applyPointRules, findPoints, normalize, rank, tone, number, incomeText, ageText, copyAddress, candidateCopy, focusDay, withActiveFocus, hasFocus, focusedRole, focusFirst, withoutAgencyPay} from './model.js?v=20261224-address';
 import {isOutdated, sourceLabel} from './source.js';
 import {fetchRelease, selectRelease} from './rollback.js';
 import {readSnapshot, saveSnapshot} from './release-cache.js';
-import {attachLocations, findCityCenter, locationReasons} from './locations.js';
-import {distanceKm, nearbyPoints, createCandidateSearch, metroStations} from './nearby.js?v=20261211-ime';
-import {setupLookup} from './lookup.js?v=20261211-ime';
+import {attachLocations, findCityCenter, locationReasons} from './locations.js?v=20261224-address';
+import {distanceKm, nearbyPoints, createCandidateSearch, metroStations} from './nearby.js?v=20261224-address';
+import {setupLookup} from './lookup.js?v=20261224-address';
 
 const $ = id => document.getElementById(id);
 const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -438,8 +438,7 @@ function showPoint(id) {
 }
 
 function routeUrl(point) {
-  const address = point.city && !normalize(point.address).includes(normalize(point.city)) ? `${point.city}, ${point.address}` : point.address;
-  const destination = point.location.xy?.join(',') || address;
+  const destination = point.location.xy?.join(',') || copyAddress(point);
   if (!destination || point.addressConflict) return '';
   const params = new URLSearchParams({api: '1', destination});
   if (candidate) params.set('origin', candidate.xy.join(','));

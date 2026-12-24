@@ -59,6 +59,6 @@ export async function readProductionInput(env, fetcher = fetch) {
 // Changed addresses lose their marker until a person confirms new coordinates.
 export function pendingAddressChanges(pointRows, coordinates) {
   return shapePoints(readAgentRows(toCsv(pointRows))).points.filter(point =>
-    isPosition(coordinates[point.id]?.xy) && !matchesAddress(point, coordinates[point.id]))
+    point.address && isPosition(coordinates[point.id]?.xy) && !matchesAddress(point, coordinates[point.id]))
     .map(({id, city, address}) => ({id, city, address, status: 'pending'}));
 }

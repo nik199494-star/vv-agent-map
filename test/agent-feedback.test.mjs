@@ -75,7 +75,8 @@ test('dictionary uses matching HRM city and complete building, preserves manual 
   assert.equal(other.location.xy,null);
   assert.deepEqual(ok.location.xy,[55.596462,37.886052]);
   assert.equal(changed.location.xy,null);
-  assert.throws(()=>script.vvUpdateAddresses_([[],[],[],[],['ID ТТ','Адрес','Недобор'],['1234',addresses['1234'],2]]),/№1234/);
+  const active = [[],[],[],['ID ТТ','Адрес','Недобор'],['1234',addresses['1234'],2]];
+  assert.equal(script.vvUpdateLocationWarning_(script.vvUpdateMissingAddresses_(active)), 'Без адреса: №1234');
 });
 
 test('a broken array, erased formula or duplicate must stop the update before any dispatch', ()=>{

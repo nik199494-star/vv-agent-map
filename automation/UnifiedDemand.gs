@@ -89,7 +89,8 @@ function vvUpdateStatus_(book, state) {
     ['Если обработка ещё идёт', 'Дождитесь результата здесь или выберите ВВ Потребность → Проверить обновление.'],
     ['Важно', 'Время выше — принятие данных системой. Дата формирования выгрузки HRM отсутствует в её столбцах.'],
     ['Актуальность таблиц', vvUpdateStamp_(fresh.tables) || 'Ожидает подтверждения'],
-    ['Актуальность карты', vvUpdateStamp_(fresh.map) || 'Ожидает подтверждения']
+    ['Актуальность карты', vvUpdateStamp_(fresh.map) || 'Ожидает подтверждения'],
+    ['ТТ для геопроверки', state.locationWarning || '']
   ];
   sh.getRange(1, 1, rows.length, 2).setValues(rows).setWrap(true).setVerticalAlignment('top');
   sh.setColumnWidth(1, 180); sh.setColumnWidth(2, 660);
@@ -182,7 +183,8 @@ function vvUpdateFull_(book) {
 function vvUpdateControl_(book) {
   var rows = book.getSheetByName('Контроль').getRange('A1:B18').getDisplayValues();
   if (!/^Снимок принят/.test(rows[1][1])) throw Error('Снимок HRM не принят. Исправьте замечания в Контроле.');
-  [8, 9, 11, 12, 16, 17].forEach(function (i) {
+  // B13 counts missing directory entries. A valid HRM ID and city still belong in the views.
+  [8, 9, 11, 16, 17].forEach(function (i) {
     if (vvNumber_(rows[i][1]) !== 0) throw Error('Контроль: ' + rows[i][0] + ' = ' + rows[i][1] + '. Обновление остановлено.');
   });
 }
@@ -249,22 +251,30 @@ function vvUpdateRefreshImports_(book) {
   SpreadsheetApp.flush();
 }
 
-function vvUpdateAddresses_(work) {
-  var ix = vvColumns_(work[4], ['ID ТТ', 'Адрес', 'Недобор']), missing = new Set();
-  work.slice(5).forEach(function (row) {
-    if (vvNumber_(row[ix[2]]) > 0 && !/[а-яa-z0-9]/iu.test(vvText_(row[ix[1]]))) {
-      var id = vvId_(row[ix[0]]);
-      if (id) missing.add(id);
-    }
+function vvUpdateMissingAddresses_(points) {
+  var ix = vvColumns_(points[3], ['ID ТТ', 'Адрес', 'Недобор']), addresses = new Map();
+  points.slice(4).forEach(function (row) {
+    if (!(vvNumber_(row[ix[2]]) > 0)) return;
+    var id = vvId_(row[ix[0]]);
+    addresses.set(id, Boolean(addresses.get(id) || vvHasAddress_(row[ix[1]])));
   });
-  if (missing.size) throw Error('Адреса ТТ не заполнены: ' + Array.from(missing).slice(0, 20)
-    .map(function (id) { return '№' + id; }).join(', ') + (missing.size > 20 ? ' и ещё ' + (missing.size - 20) : '') +
-    '. Передайте номера ответственному за справочник. Карта не опубликована.');
+  return Array.from(addresses).filter(function (entry) { return !entry[1]; })
+    .map(function (entry) { return [entry[0], 'missing']; });
+}
+
+function vvUpdateLocationWarning_(issues) {
+  if (!Array.isArray(issues)) return '';
+  var missing = [], unresolved = [];
+  issues.forEach(function (issue) {
+    if (!Array.isArray(issue) || !vvId_(issue[0])) return;
+    (issue[1] === 'missing' ? missing : unresolved).push('№' + vvId_(issue[0]));
+  });
+  return [missing.length ? 'Без адреса: ' + missing.join(', ') : '',
+    unresolved.length ? 'Координаты требуют проверки: ' + unresolved.join(', ') : ''].filter(Boolean).join('\n');
 }
 
 function vvUpdateViews_(book, state) {
   var work = vvUpdateGrid_(book, 'Потребность точки v2', 17);
-  vvUpdateAddresses_(work);
   var agent = SpreadsheetApp.openById(vvUpdateBookId_('VV_AGENT_BOOK_ID')),
     knowledge = SpreadsheetApp.openById(vvUpdateBookId_('VV_KNOWLEDGE_BOOK_ID'));
   if (state.refreshImports && !state.knowledgeImportsRefreshed) {
@@ -289,6 +299,7 @@ function vvUpdateViews_(book, state) {
   views.focusPeriods = vvUpdateFocusPeriods_(matrix, state.sourceDate);
   views.matrix = matrix;
   views.waveMessage = vvUpdateWaveMessage_(matrix, state.sourceDate);
+  views.missingAddresses = vvUpdateMissingAddresses_(views.points);
   return views;
 }
 
@@ -585,7 +596,7 @@ function vvUpdateErrorMessage_(error) {
   if (/permission|access denied|protected cell|protected sheet|нет доступа|недостаточно прав/i.test(String(error.message))) {
     return 'Нет прав на изменение служебной витрины. Обновление должен выполнять установленный фоновый обработчик владельца.';
   }
-  return /^Адреса ТТ не заполнены:|^\[VV_FETCH_(?:NETWORK|OAUTH|POLICY|QUOTA|ARGUMENT)\] |^GitHub |^Связь с GitHub|^Техническая |^Витрины |^Контроль:|^HRM FULL |^Снимок HRM|^Неверн|^Дубль ID|^В HRM FULL|^Опубликованная карта|^Обновление превысило|^Получен неполный|^Найдено несколько/.test(error.message) ? error.message : 'Обновление остановлено. Техническому владельцу нужно проверить выполнение скрипта.';
+  return /^\[VV_FETCH_(?:NETWORK|OAUTH|POLICY|QUOTA|ARGUMENT)\] |^GitHub |^Связь с GitHub|^Техническая |^Витрины |^Контроль:|^HRM FULL |^Снимок HRM|^Неверн|^Дубль ID|^В HRM FULL|^Опубликованная карта|^Обновление превысило|^Получен неполный|^Найдено несколько/.test(error.message) ? error.message : 'Обновление остановлено. Техническому владельцу нужно проверить выполнение скрипта.';
 }
 
 function vvUpdateLocked_(start, queued) {
@@ -717,7 +728,7 @@ function vvUpdateAdvance_(book, state) {
       vvUpdateStopSchedule_(); vvUpdateSave_(state); return vvUpdateStatus_(book, state);
     }
     var views;
-    state.phase = 'Сверка адресов и витрин';
+    state.phase = 'Сверка витрин';
     try { views = vvUpdateViews_(book, state); }
     catch (error) {
       if (String(error.message).indexOf('Витрины ещё не совпали') !== 0) throw error;
@@ -739,6 +750,7 @@ function vvUpdateAdvance_(book, state) {
       state.waveMessage = views.waveMessage;
       state.digest = digest;
       state.tablesReady = true; // Persist before any GitHub request.
+      state.locationWarning = vvUpdateLocationWarning_(views.missingAddresses);
       state.announcement = vvUpdatePartialAnnouncement_(state);
       state.prepareErrors = 0;
       vvUpdateSave_(state); vvUpdateStatus_(book, state);
@@ -786,6 +798,9 @@ function vvUpdateAdvance_(book, state) {
         publicSnapshot.acceptedAt !== state.acceptedAt ||
         (state.focusProtocol === 1 && publicSnapshot.focusProtocol !== 1)) throw Error('Опубликованная карта не совпала с запросом таблицы.');
     state.mapVerified = true;
+    if (Array.isArray(publicSnapshot.locationIssues)) {
+      state.locationWarning = vvUpdateLocationWarning_(publicSnapshot.locationIssues);
+    }
     var latest = vvUpdateViews_(book, state);
     vvUpdatePayout_(latest.matrix, false);
     if (vvUpdateFull_(book) !== state.rawDigest || vvUpdateProjectionDigest_(latest) !== state.digest) {
