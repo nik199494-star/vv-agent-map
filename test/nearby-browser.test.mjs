@@ -884,7 +884,7 @@ test('Chromium: a previously opened map loads matching app, model and styles wit
   assert.notEqual(version, '20261211-location');
   assert.ok(html.includes('href="./styles.css?v=' + version + '"'));
   assert.ok(files['app.js'].toString().includes("from './model.js?v=" + version + "';"));
-  for (const name of ['nearby.js', 'lookup.js']) {
+  for (const name of ['nearby.js', 'lookup.js', 'locations.js']) {
     assert.ok(files['app.js'].toString().includes(`from './${name}?v=${version}';`));
   }
 
@@ -943,7 +943,7 @@ test('Chromium: a previously opened map loads matching app, model and styles wit
   await page.reload({waitUntil: 'domcontentloaded'});
   await page.waitForFunction(expected => document.getElementById('count').textContent === expected, String(points.length));
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--fixture-old-css')), '');
-  for (const file of ['app.js', 'model.js', 'styles.css', 'lookup.js']) {
+  for (const file of ['app.js', 'model.js', 'styles.css', 'lookup.js', 'locations.js']) {
     assert.ok(await page.evaluate(address => performance.getEntriesByName(address).some(e => e.transferSize > 0),
       new URL(file + '?v=' + version, url).href));
   }
