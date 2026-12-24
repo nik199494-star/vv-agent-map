@@ -14,6 +14,7 @@ import {project, sha256} from '../scripts/projection.mjs';
 import {sourceLabel, validateSnapshot} from '../source.js';
 import {assemble} from '../scripts/release.mjs';
 import {candidateCopy, focusDay, withActiveFocus} from '../model.js';
+import {attachLocations} from '../locations.js';
 
 async function productionFixture() {
   const f = await demandPackageFixture();
@@ -399,34 +400,38 @@ test('network diagnostics classify permission and quota failures without exposin
   assert.match(c.vvUpdateFetchError_(Error('timeout'), true).message, /UUID.*повторная отправка не выполняется/);
 });
 
-test('missing addresses name every affected TT once before reading or refreshing external views', async () => {
+test('a missing directory entry is advisory, while invalid data still blocks acceptance', async () => {
   const c = await appsScript();
-  const work = [[], [], [], [], ['ID ТТ', 'Адрес', 'Недобор'],
-    ['2054', '—', '3'], ['2054', '', '3'], ['8300', '', '3'], ['9915', '', '0']];
-  c.vvUpdateGrid_ = () => work;
-  c.SpreadsheetApp = {openById() { assert.fail('Reject missing addresses before touching imports'); }};
-  assert.throws(() => c.vvUpdateViews_({}, {}), error => {
-    assert.match(error.message, /Адреса ТТ не заполнены: №2054, №8300\./);
-    assert.ok(!error.message.includes('9915')); return true;
-  });
-  for (const row of work.slice(5, 8)) row[1] = 'Подтверждённая улица, д. 1';
-  assert.doesNotThrow(() => c.vvUpdateAddresses_(work));
+  const control = Array.from({length: 18}, () => ['', '0']);
+  control[1][1] = 'Снимок принят; есть замечания к справочнику';
+  control[12] = ['ТТ без справочника', '2'];
+  const book = {getSheetByName: () => ({getRange: () => ({getDisplayValues: () => control})})};
+  assert.doesNotThrow(() => c.vvUpdateControl_(book));
+  control[11] = ['Строк без города', '1'];
+  assert.throws(() => c.vvUpdateControl_(book), /Строк без города/);
 });
 
-test('the result preserves actionable address errors instead of hiding them as a technical stop', async () => {
-  const c = await appsScript();
-  const state = {done: false, requestedAt: new Date().toISOString(), rawDigest: 'fresh'};
-  c.LockService = {getScriptLock: () => ({tryLock: () => true, releaseLock() {}})};
-  c.vvUpdateBook_ = () => ({}); c.vvUpdateReadState_ = () => state;
-  c.vvUpdateFull_ = () => 'fresh'; c.vvUpdateSave_ = () => {};
-  c.vvUpdateStatus_ = (_, current) => current;
-  c.vvUpdateViews_ = () => { throw Error('Адреса ТТ не заполнены: №2054, №8300. Карта не опубликована.'); };
-  c.vvUpdateApi_ = () => assert.fail('No dispatch');
-  c.vvUpdateStopSchedule_ = () => {};
-  const result = c.vvUpdateLocked_(false);
-  assert.match(result.message, /№2054, №8300/);
-  assert.equal(result.phase, 'Сверка адресов и витрин');
-  assert.equal(result.dispatchAttempted, undefined);
+test('a missing address is listed once despite multiple roles, and old coordinates are kept but never used', async () => {
+  const c = await appsScript(), f = await productionFixture();
+  const points = f.input.points;
+  const original = points[4].slice();
+  points[4][4] = 'Адрес уточняется';
+  points[5][4] = '—';
+  points.push(points[6].map((value, i) => ({4: '', 5: 'Авто-курьер', 7: '0'})[i] ?? value));
+  assert.equal(c.vvUpdateLocationWarning_(c.vvUpdateMissingAddresses_(points)), 'Без адреса: №999001');
+  const coordinates = {'999001': {city: 'Москва', address: original[4], xy: [55.75, 37.62]}};
+  assert.deepEqual(pendingAddressChanges(points, coordinates), []);
+  const build = rows => assemble({...f.passport, digest: sha256(project(rows, 'agent').signature)},
+    rows, f.input.cities, coordinates, {sourceDate: f.passport.sourceDate}, null, f.now);
+  const release = build(points);
+  assert.equal(release.snapshot.points[0].address, '');
+  assert.equal(release.coordinates['999001'], coordinates['999001']);
+  assert.equal(attachLocations(release.snapshot.points, coordinates)[0].location.xy, null);
+  assert.deepEqual(release.snapshot.locationIssues, [['999001', 'missing'], ['999002', 'unverified']]);
+  assert.deepEqual(release.totals, {points: 2, roles: 3, deficit: 10, mapped: 0});
+  points[4] = original;
+  assert.equal(c.vvUpdateLocationWarning_(c.vvUpdateMissingAddresses_(points)), '');
+  assert.equal(build(points).totals.mapped, 1);
 });
 
 test('the sheet checks changed role conditions, not just totals; a dash focus is normalized', async () => {
@@ -470,7 +475,7 @@ test('401 and a temporary GitHub outage leave tables and Telegram ready, with a 
     c.vvUpdateBook_ = () => book;
     c.SpreadsheetApp = {openById() {}, setActiveSpreadsheet() {}, flush() {}};
     c.refreshDemand = () => { updateCount++; }; c.vvUpdateControl_ = () => {};
-    c.vvUpdateViews_ = () => ({waveMessage:'Волна проверена', matrix:[]});
+    c.vvUpdateViews_ = () => ({waveMessage:'Волна проверена', matrix:[], missingAddresses:[['999001','missing']]});
     c.vvUpdateFreeze_ = () => {};
     function failure() { return Object.assign(Error('GitHub вернул HTTP ' + httpStatus), {httpStatus}); }
     c.vvUpdateFindRun_ = () => { if (!apiHealthy && httpStatus === 503) throw failure(); };
@@ -490,6 +495,7 @@ test('401 and a temporary GitHub outage leave tables and Telegram ready, with a 
     assert.equal(before.done, true);
     assert.equal(before.sourceSnapshotId, source);
     assert.equal(telegram, 'Волна проверена');
+    assert.equal(before.locationWarning, 'Без адреса: №999001');
     assert.match(before.announcement, /docs\.google\.com.*copy\/edit/);
     assert.match(before.announcement, /Обновление карты пока недоступно/);
     assert.equal(updateCount, 1);
@@ -701,6 +707,8 @@ test('a complete cloud update verifies the new public bytes, while a repeated ru
   let accepted = 0, dispatches = 0, publicSnapshot;
   c.refreshDemand = () => { accepted++; };
   f.input.points[4][1] = 'Да';
+  f.input.points[4][4] = '';
+  f.input.points[5][4] = '—';
   f.input.points[4][10] = '7300';
   f.input.points[4][15] = 'Нужна медкнижка · Вознаграждение КА: 12345 ₽';
   const workRows = [...f.input.points.slice(0, 3), [], ...f.input.points.slice(3)];
@@ -712,6 +720,7 @@ test('a complete cloud update verifies the new public bytes, while a repeated ru
   c.vvUpdateProjectionDigest_ = views => sha256(views.projection.signature + '\n' + JSON.stringify(views.focusPeriods));
   c.vvUpdateViews_ = (_, state) => ({
     ...c.vvUpdateCompare_(workRows, f.input.points, f.input.cities, f.input.points, f.input.cities, state.sourceDate),
+    missingAddresses: c.vvUpdateMissingAddresses_(f.input.points),
     focusPeriods: c.vvUpdateFocusPeriods_(matrix, state.sourceDate), matrix, waveMessage:'Тест периода'
   });
   c.vvUpdateApi_ = (path, body) => {
@@ -793,11 +802,14 @@ test('a complete cloud update verifies the new public bytes, while a repeated ru
   publicSnapshot = JSON.parse(publicFiles.get('demand.json'));
   assert.equal(publicSnapshot.focusProtocol, 1);
   assert.equal(publicSnapshot.sourceDate, f.passport.sourceDate);
+  assert.deepEqual(publicSnapshot.locationIssues, [['999001', 'missing'], ['999002', 'unverified']]);
   assert.deepEqual(publicSnapshot.points[0].roles[0].focusPeriods, [['2026-11-18', '2026-11-20'], ['2026-11-20', '2026-11-21']]);
   assert.equal(publicSnapshot.points[0].roles[1].focusPeriods, undefined);
   assert.deepEqual(publicSnapshot.points[0].roles[0].income, {min: 7300, max: 7300});
   for (const [name, buffer] of publicFiles) assert.doesNotMatch(buffer.toString(), /Вознаграждение КА|12345 ₽|12346 ₽/u, name);
-  assert.equal(c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'}).stage, 'Готово');
+  const confirmed = c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'});
+  assert.equal(confirmed.stage, 'Готово');
+  assert.equal(confirmed.locationWarning, 'Без адреса: №999001\nКоординаты требуют проверки: №999002');
   assert.equal(c.vvUpdateDemand().stage, 'В очереди');
   assert.equal(c.vvContinueDemandUpdate({triggerUid: 'owner-trigger'}).stage, 'Готово');
   assert.equal(dispatches, 1);

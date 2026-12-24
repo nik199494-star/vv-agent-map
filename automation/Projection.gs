@@ -9,6 +9,11 @@ function vvKey_(value) {
   return vvText_(value).toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\d]+/gu, ' ').trim();
 }
 
+function vvHasAddress_(value) {
+  var key = vvKey_(value);
+  return Boolean(key) && !/^(?:н д|нет(?: данных| адреса)?|(?:адрес )?(?:не указан[оа]?|уточняется|требует уточнения|отсутствует))$/u.test(key);
+}
+
 function vvId_(value) {
   var id = vvText_(value);
   return /^\d{1,9}$/.test(id) && Number(id) > 0 ? String(Number(id)) : '';
@@ -62,8 +67,9 @@ function vvProjection_(rows, kind) {
       var id = vvId_(value('ID ТТ'));
       var role = vvKey_(value('Роль'));
       var key = JSON.stringify([id, role]);
-      if (!id || !/^(авто|электровел|мото|пеш)/u.test(role) || positions.has(key) ||
-          (kind === 'agent' && !/[а-яa-z0-9]/iu.test(value('Адрес')))) throw Error('Некорректная или повторная позиция ТТ и роли, строка ' + (offset + 5) + '.');
+      if (!id || !/^(авто|электровел|мото|пеш)/u.test(role) || positions.has(key)) {
+        throw Error('Некорректная или повторная позиция ТТ и роли, строка ' + (offset + 5) + '.');
+      }
       ids.add(id);
       positions.add(key);
       core.push(JSON.stringify([id, role, cityKey, need]));

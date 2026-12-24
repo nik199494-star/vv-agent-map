@@ -115,12 +115,15 @@ export function assemble(handoff, pointRows, cityRows, index, previous, receipt,
   }
   for (const point of active.values()) {
     const known = coordinates[point.id];
-    if (point.addressConflict || isPosition(known?.xy) && !matchesAddress(point, known)) {
+    if (point.addressConflict || point.address && isPosition(known?.xy) && !matchesAddress(point, known)) {
       throw Error('Геоконфликт ТТ ' + point.id + '. Проверьте изменившийся адрес.');
     }
   }
   if (secretPattern.test(JSON.stringify(coordinates))) throw Error('В координатах обнаружены чувствительные данные.');
-  const mapped = attachLocations(snapshot.points, coordinates).filter(point => point.location.xy).length;
+  snapshot.locationIssues = attachLocations(snapshot.points, coordinates)
+    .filter(point => !point.location.xy)
+    .map(point => [point.id, point.address ? 'unverified' : 'missing']);
+  const mapped = snapshot.points.length - snapshot.locationIssues.length;
   return {snapshot, coordinates, totals: {...handoff.metrics, mapped}};
 }
 

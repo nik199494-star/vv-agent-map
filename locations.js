@@ -12,8 +12,13 @@ export const locationReasons = {
 export const addressIdentity = value => String(value ?? '').toLocaleLowerCase('ru').replaceAll('ё', 'е')
   .replace(/[^\p{L}\d/—–-]+/gu, ' ').trim().replace(/[—–]/g, '-').replace(/\s*([/-])\s*/g, '$1');
 
+export function hasAddress(value) {
+  const key = normalize(value);
+  return Boolean(key) && !/^(?:н д|нет(?: данных| адреса)?|(?:адрес )?(?:не указан[оа]?|уточняется|требует уточнения|отсутствует))$/u.test(key);
+}
+
 export function matchesAddress(point, known) {
-  return known && !point.addressConflict && normalize(known.city) === normalize(point.city)
+  return known && hasAddress(point.address) && !point.addressConflict && normalize(known.city) === normalize(point.city)
     && (known.address === point.address || addressIdentity(known.address) === addressIdentity(point.address));
 }
 
@@ -22,7 +27,8 @@ export function attachLocations(points, coordinates) {
     const known = Object.hasOwn(coordinates, point.id) ? coordinates[point.id] : null;
     const matches = matchesAddress(point, known);
     if (matches && isPosition(known.xy)) return {...point, location: {state: 'mapped', xy: known.xy}};
-    const reason = point.addressConflict ? 'conflict' : !known ? 'pending' : !matches ? 'changed' : known.reason || 'pending';
+    const reason = point.addressConflict ? 'conflict' : !hasAddress(point.address) ? 'missing'
+      : !known ? 'pending' : !matches ? 'changed' : known.reason || 'pending';
     return {...point, location: {state: 'unresolved', xy: null, reason}};
   });
 }

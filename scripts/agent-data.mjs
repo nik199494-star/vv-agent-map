@@ -1,5 +1,6 @@
 import {normalize, rank, withoutAgencyPay} from '../model.js';
 import {dateKey} from '../source.js';
+import {hasAddress} from '../locations.js';
 
 export const agentHeaders = ['Приоритет', 'Супер фокус', 'Город', 'ID ТТ', 'Адрес', 'Роль', 'НСВ', 'Недобор', 'В работе', 'Покрытие воронкой', 'Доход, ₽/день', 'Средний ₽/заказ', 'Пробег, км/день', 'Возраст', 'График HRM', 'Доп. условия'];
 export const maxCsvSize = 5 * 1024 * 1024;
@@ -153,13 +154,13 @@ export function readAgentRows(text) {
       if (!row.some(value => value.trim())) continue;
       const fields = indices.map(column => row[column] ?? '');
       if (!fields.some(value => value.trim())) continue;
-      const required = [0, 2, 3, 4, 5].every(column => clean(fields[column])) && /^\d+$/.test(fields[3].trim());
+      const required = [0, 2, 3, 5].every(column => clean(fields[column])) && /^\d+$/.test(fields[3].trim());
       const invalidNumbers = count(fields[7]) === null || (clean(fields[8]) && count(fields[8]) === null);
       const validFocus = ['', 'да', 'нет'].includes(normalize(fields[1]));
       const validNsv = ['', 'да', 'нет'].includes(normalize(fields[6]));
       const validCoverage = !clean(fields[9]) || /^[\d]+(?:[,.]\d+)?\s*%$/u.test(fields[9].trim());
       if (!required || !validFocus || !validNsv || !validCoverage || invalidNumbers || fields.some(value => sheetError.test(value.trim()))) {
-        throw new Error(`Строка ${position + index + 2} CSV содержит ошибку в столбцах потребности. Проверьте ID, адрес, роль и числовые поля.`);
+        throw new Error(`Строка ${position + index + 2} CSV содержит ошибку в столбцах потребности. Проверьте ID, город, роль и числовые поля.`);
       }
       approved.push(fields.map((value, column) => column === 6 ? normalize(value) : safeText(value)));
     }
@@ -172,9 +173,10 @@ export function shapePoints({date, rows}) {
   const points = new Map();
   const roleKeys = new Map();
   for (const row of rows) {
-    const [priority, focus, city, id, address, title, nsv, needText, progress, coverage, daily, perOrder, distance, ageRaw, scheduleRaw, conditions] = row;
+    const [priority, focus, city, id, rawAddress, title, nsv, needText, progress, coverage, daily, perOrder, distance, ageRaw, scheduleRaw, conditions] = row;
     const need = count(needText);
     if (!(need > 0)) continue;
+    const address = hasAddress(rawAddress) ? rawAddress : '';
     const transport = classifyTransport(title);
     if (!points.has(id)) {
       points.set(id, {id, city, address, roles: [], addressConflict: false});
